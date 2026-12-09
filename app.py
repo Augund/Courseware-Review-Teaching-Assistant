@@ -8,9 +8,15 @@ from docx import Document
 from pptx import Presentation
 
 # 1. 配置与初始化
-load_dotenv()
-client = OpenAI(api_key=os.getenv("API_KEY"), base_url=os.getenv("BASE_URL"))
-MODEL = os.getenv("MODEL")
+from dotenv import load_dotenv
+load_dotenv()  # 本地运行时，依然读取 .env
+
+# 智能读取：先尝试从 Streamlit 云端 Secrets 读，如果读不到，再去读本地环境变量
+API_KEY = st.secrets.get("API_KEY", os.getenv("API_KEY"))
+BASE_URL = st.secrets.get("BASE_URL", os.getenv("BASE_URL"))
+MODEL = st.secrets.get("MODEL", os.getenv("MODEL"))
+
+client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
 
 
 # --- 工具函数（跟原来一样） ---
