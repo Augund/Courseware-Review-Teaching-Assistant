@@ -53,6 +53,27 @@ if "messages" not in st.session_state:
     ]
 
 with st.sidebar:
+    # 在 app.py 的 sidebar 区域加入
+    with st.sidebar:
+        st.header("⚙️ 模型配置")
+        # 如果 secrets 中已有配置，则显示提示；否则显示输入框
+        if "API_KEY" in st.secrets:
+            st.success("API Key 已通过 Secrets 预配置")
+            api_key_input = st.secrets["API_KEY"]
+            base_url_input = st.secrets.get("BASE_URL", os.getenv("BASE_URL"))
+            model_input = st.secrets.get("MODEL", os.getenv("MODEL"))
+        else:
+            api_key_input = st.text_input("API Key", type="password", placeholder="sk-...")
+            base_url_input = st.text_input("Base URL", value="https://api.deepseek.com/v1")
+            model_input = st.text_input("Model", value="deepseek-chat")
+
+        # 点击“保存配置”后，将输入值存入 session_state，以便后续使用
+        if st.button("保存配置"):
+            st.session_state["API_KEY"] = api_key_input
+            st.session_state["BASE_URL"] = base_url_input
+            st.session_state["MODEL"] = model_input
+            st.success("配置已保存！")
+            
     st.header("上传课件")
     uploaded_file = st.file_uploader("支持 PDF, DOCX, PPTX", type=["pdf", "docx", "pptx"])
 
