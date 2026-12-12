@@ -174,5 +174,5 @@ if prompt := st.chat_input("想复习什么？直接提问..."):
                 st.session_state.messages[-1]["content"] = st.session_state.messages[-1]["content"][
                                                                :500] + "\n\n...[课件内容已折叠]..."
 
-            response = run_agent(prompt, st.session_state.messages)
+            response = run_agent(prompt, st.session_state.messages, client, MODEL)
             st.markdown(response)
