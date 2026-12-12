@@ -166,7 +166,7 @@ for msg in st.session_state.messages:
 if prompt := st.chat_input("想复习什么？直接提问..."):
     with st.chat_message("user"):
         st.markdown(prompt)
-    if not is_ready or client is None
+    if not is_ready or client is None:
         st.warning("老表 你忘记填API KEY 和 Model ID了")
     with st.chat_message("assistant"):
         with st.spinner("思考中..."):
