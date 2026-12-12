@@ -4,3 +4,11 @@ python-dotenv
 pypdf
 python-docx
 python-pptx
+
+# 第一阶段：Supabase 数据库 + Storage
+supabase>=2.6,<3
+
+# 第三阶段：CrewAI 多 Agent + Flow
+# 注意：crewai 要求 Python >=3.10,<3.14，因此 Streamlit Cloud 必须选 3.12；
+# 它还会把 pypdf 约束到 <7，安装后 PDF 解析行为需回归一次。
+crewai>=1.15,<2

@@ -1,6 +1,10 @@
 .venv/
 .env
 __pycache__/
+
+# 真实密钥文件，禁止提交（示例文件 .example 保留）
+.streamlit/secrets.toml
+
 dist/
 .dshwolf/
 build/

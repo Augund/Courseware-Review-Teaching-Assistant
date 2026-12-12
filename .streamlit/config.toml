@@ -1,0 +1,16 @@
+# Streamlit 运行时配置（与 secrets.toml 无关，可安全提交）
+
+[theme]
+base = "light"
+primaryColor = "#4F46E5"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F6FA"
+textColor = "#111827"
+font = "sans serif"
+
+[server]
+# 单文件上限，需与 Supabase 桶的 file_size_limit 保持一致
+maxUploadSize = 50
+
+[browser]
+gatherUsageStats = false
