@@ -218,7 +218,21 @@ def revoke_device(ctx: OwnerContext, device_id: str) -> dict[str, Any]:
     _ensure_authenticated(ctx)
     row = devices.revoke_device(device_id, ctx.owner_id)
     logger.info("设备已撤销：owner=%s device=%s", ctx.owner_id, device_id)
+    _cancel_bind_tickets(ctx.owner_id, device_id)
     return devices.public_device_view(row)
+
+
+def _cancel_bind_tickets(owner_id: str, device_id: str) -> None:
+    """撤销设备时，把它发起的扫码绑定票据一并作废。
+
+    失败只记日志：不能因为清理票据失败而让“撤销设备”看起来没生效。
+    """
+    try:
+        from services.device_binding_service import on_device_revoked
+
+        on_device_revoked(owner_id, device_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("作废该设备的扫码绑定票据失败：%s", exc)
 
 
 def unbind_current_device(ctx: OwnerContext) -> bool:
@@ -227,6 +241,7 @@ def unbind_current_device(ctx: OwnerContext) -> bool:
     if not ctx.device_id:
         return False
     devices.revoke_device(ctx.device_id, ctx.owner_id)
+    _cancel_bind_tickets(ctx.owner_id, ctx.device_id)
     cookie_manager.clear_token()
     return True
 

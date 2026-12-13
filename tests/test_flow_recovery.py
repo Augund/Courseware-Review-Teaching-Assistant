@@ -157,12 +157,49 @@ def main() -> int:
             "会话 1 的答案仍为 5 条",
             lambda: _eq(len(make_service().load(ctx, state_1.review_id).user_answers), 5),
         )
-
-        record_2 = review_repository.get_review_record(owner_a, review_id=state_2.review_id) or {}
         h.assert_that(
-            "会话 2 的数据库记录阶段独立",
-            lambda: _eq(record_2.get("current_stage"), "awaiting_answers"),
+            "会话 1 的题目快照未变",
+            lambda: _eq(
+                [q.question for q in make_service().load(ctx, state_1.review_id).exam_questions],
+                [q.question for q in state_1.exam_questions],
+            ),
         )
+
+        # ------------------------------------------------------------------
+        h.section("[附加] 重练新建记录，旧试卷保留")
+        old_review = state_1.review_id
+        old_questions = [
+            q.question for q in make_service().load(ctx, old_review).exam_questions
+        ]
+        retaken = h.check(
+            "retake() 新建测验记录",
+            lambda: service.retake(ctx, state_1),
+        )
+        if retaken is not None:
+            h.assert_that(
+                "重练后 review_id 变化", lambda: _neq(retaken.review_id, old_review)
+            )
+            h.assert_that(
+                "旧记录题目未被覆盖",
+                lambda: _eq(
+                    [q.question for q in make_service().load(ctx, old_review).exam_questions],
+                    old_questions,
+                ),
+            )
+            h.assert_that(
+                "旧记录批改结果未被覆盖",
+                lambda: _eq(
+                    make_service().load(ctx, old_review).grading_results.percent_score,
+                    72.0,
+                ),
+            )
+            h.assert_that(
+                "find_latest_for_session 指向新记录",
+                lambda: _eq(
+                    service.find_latest_for_session(ctx, session_1["id"]).review_id,
+                    retaken.review_id,
+                ),
+            )
 
         # find_latest_for_session 也要各取各的
         latest_1 = service.find_latest_for_session(ctx, session_1["id"])
@@ -171,8 +208,14 @@ def main() -> int:
             "按 session 找回的是各自的复习",
             lambda: _eq(
                 (latest_1.review_id, latest_2.review_id),
-                (state_1.review_id, state_2.review_id),
+                (retaken.review_id if retaken else None, state_2.review_id),
             ),
+        )
+
+        record_2 = review_repository.get_review_record(owner_a, review_id=state_2.review_id) or {}
+        h.assert_that(
+            "会话 2 的数据库记录阶段独立",
+            lambda: _eq(record_2.get("current_stage"), "awaiting_answers"),
         )
 
         # ------------------------------------------------------------------

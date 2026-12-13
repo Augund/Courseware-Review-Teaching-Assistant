@@ -1,4 +1,4 @@
-"""侧边栏：会话切换 / 历史记录 / 课件列表 / 设备管理 / 状态。
+"""侧边栏：会话切换 / 历史记录 / 课件列表 + 存储空间 / 设备管理 / 状态。
 
 侧边栏只负责"选择"，不负责跑 Agent——所有耗时操作都放在主区域的
 阶段面板里，避免用户点开设备管理时意外触发模型调用。
@@ -10,10 +10,12 @@ import streamlit as st
 
 from auth.models import OwnerContext
 from services import chat_service, file_service
+from services.storage_quota_service import format_bytes
 from ui.components import fmt_dt, truncate
 from ui.device_management import render_device_management
 
 _CONFIRM_DELETE_KEY = "_confirm_delete_session"
+_CONFIRM_DELETE_FILE_KEY = "_confirm_delete_file"
 
 
 def render_sidebar(ctx: OwnerContext) -> str:
@@ -128,10 +130,13 @@ def _render_delete_control(ctx: OwnerContext, sessions: list[dict], current_id: 
 
 
 # ---------------------------------------------------------------------------
-# 课件
+# 课件 + 存储空间
 # ---------------------------------------------------------------------------
 def _render_courseware(ctx: OwnerContext, session_id: str) -> None:
     st.markdown("### 📎 已上传课件")
+    summary = _safe_summary(ctx)
+    _render_storage_panel(summary)
+
     try:
         files = file_service.list_courseware(ctx, session_id=session_id or None, limit=20)
     except Exception as exc:  # noqa: BLE001
@@ -143,14 +148,88 @@ def _render_courseware(ctx: OwnerContext, session_id: str) -> None:
         return
 
     for row in files:
-        size_kb = (row.get("file_size") or 0) / 1024
-        with st.container(border=True):
-            st.markdown(f"**{truncate(row['original_filename'], 30)}**")
-            st.caption(
-                f".{row.get('file_type')} · {size_kb:.0f} KB · {fmt_dt(row.get('created_at'))}"
-            )
-            has_text = bool((row.get("extracted_text") or "").strip())
-            st.caption("已解析 ✅" if has_text else "未解析 ⚠️")
+        _render_courseware_item(ctx, row)
+
+
+def _render_storage_panel(summary: dict | None) -> None:
+    """项目总容量 / 已用 / 剩余 / 课件数 / 单文件上限。"""
+    with st.container(border=True):
+        if summary is None:
+            st.caption("⚠️ 存储空间统计不可用（请检查 0004 迁移是否已执行）。")
+            return
+
+        st.markdown("#### 💾 存储空间")
+        st.progress(
+            min(max(summary.get("percent", 0.0) / 100, 0.0), 1.0),
+            text=f"已用 {summary['used_label']} / {summary['total_label']}"
+            f"（{summary.get('percent', 0):g}%）",
+        )
+
+        col1, col2 = st.columns(2)
+        col1.metric("已使用", summary["used_label"])
+        col2.metric("剩余空间", summary["remaining_label"])
+
+        col3, col4 = st.columns(2)
+        count = summary.get("courseware_count")
+        col3.metric("课件数量", "—" if count is None else f"{count} 个")
+        col4.metric("单文件上限", summary["max_upload_label"])
+
+        if summary.get("reserved_bytes"):
+            st.caption(f"其中 {summary['reserved_label']} 正在被其它上传占用（临时预留）。")
+        st.caption(
+            "总容量为本应用设置的额度（STORAGE_TOTAL_MB）；"
+            "已用空间来自 Supabase Storage 实际对象统计。"
+        )
+
+
+def _render_courseware_item(ctx: OwnerContext, row: dict) -> None:
+    file_id = row["id"]
+    size_label = _format_size(row.get("file_size"))
+    with st.container(border=True):
+        st.markdown(f"**{truncate(row['original_filename'], 30)}**")
+        st.caption(
+            f".{row.get('file_type')} · {size_label} · {fmt_dt(row.get('created_at'))}"
+        )
+        has_text = bool((row.get("extracted_text") or "").strip())
+        st.caption("已解析 ✅" if has_text else "未解析 ⚠️")
+
+        if st.session_state.get(_CONFIRM_DELETE_FILE_KEY) == file_id:
+            st.warning("删除后不可恢复，且会释放占用空间。")
+            col1, col2 = st.columns(2)
+            if col1.button("确认删除", key=f"do_del_file_{file_id}", type="primary"):
+                _delete_file(ctx, file_id, row.get("original_filename"))
+            if col2.button("取消", key=f"cancel_del_file_{file_id}"):
+                st.session_state.pop(_CONFIRM_DELETE_FILE_KEY, None)
+                st.rerun()
+        else:
+            if st.button("🗑️ 删除", key=f"ask_del_file_{file_id}"):
+                st.session_state[_CONFIRM_DELETE_FILE_KEY] = file_id
+                st.rerun()
+
+
+def _delete_file(ctx: OwnerContext, file_id: str, filename: str | None) -> None:
+    try:
+        file_service.delete_courseware(ctx, file_id)
+    except Exception as exc:  # noqa: BLE001 - 明确失败原因，不静默
+        st.session_state.pop(_CONFIRM_DELETE_FILE_KEY, None)
+        st.error(f"删除失败：{exc}")
+        return
+
+    st.session_state.pop(_CONFIRM_DELETE_FILE_KEY, None)
+    st.success(f"已删除「{truncate(filename or file_id, 24)}」，空间已更新。")
+    st.rerun()
+
+
+def _safe_summary(ctx: OwnerContext) -> dict | None:
+    try:
+        return file_service.storage_summary(ctx)
+    except Exception as exc:  # noqa: BLE001
+        st.caption(f"⚠️ 读取存储空间失败：{exc}")
+        return None
+
+
+def _format_size(value: object) -> str:
+    return format_bytes(value)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------

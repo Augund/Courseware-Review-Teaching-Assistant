@@ -330,10 +330,36 @@ def delete_review_record(owner_id: str, review_id: str) -> bool:
     ) > 0
 
 
+def attempt_summary(row: dict[str, Any]) -> dict[str, Any]:
+    """把复习记录压成「历史测验」列表项（只含展示字段）。
+
+    不返回任何题目内容或标准答案；UI 需要查看时再按 review_id 读取。
+    """
+    public_exam = row.get("public_exam_data") or {}
+    questions = public_exam.get("questions") or row.get("exam_questions") or []
+    return {
+        "review_id": row.get("id"),
+        "session_id": row.get("session_id"),
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+        "status": row.get("status"),
+        "current_stage": row.get("current_stage"),
+        "attempt_no": int(row.get("attempt_no") or 1),
+        "question_count": len(questions),
+        "total_marks": public_exam.get("total_marks"),
+        "title": public_exam.get("title"),
+        "percent_score": (
+            float(row["percent_score"]) if row.get("percent_score") is not None else None
+        ),
+        "has_answers": bool(row.get("user_answers")),
+    }
+
+
 __all__ = [
     "JSONB_FIELDS",
     "REVIEW_STAGES",
     "REVIEW_STATUSES",
+    "attempt_summary",
     "create_review",
     "save_review_record",
     "get_review_record",

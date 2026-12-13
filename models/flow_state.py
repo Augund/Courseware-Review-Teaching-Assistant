@@ -159,7 +159,10 @@ class ReviewFlowState(BaseModel):
             ]
             payload["total_score"] = report.percent_score
             payload["percent_score"] = report.percent_score
-            payload["recommendations"] = [r.model_dump(mode="json") for r in self.recommendations]
+            # 以 report 上的建议为准（recommend() 之后两者一致）
+            payload["recommendations"] = [
+                r.model_dump(mode="json") for r in (report.recommendations or self.recommendations)
+            ]
             payload["status"] = (
                 "completed" if self.current_stage is ReviewStage.COMPLETED else "graded"
             )

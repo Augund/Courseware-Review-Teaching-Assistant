@@ -4,7 +4,8 @@
   * 已绑定 → 返回 OwnerContext
   * 未绑定 → 渲染绑定界面并返回 None（调用方应 st.stop()）
 
-三种状态：
+四种状态：
+  0. 网址带扫码票据（?bind_ticket=bt_...）→ 手机扫码绑定页（优先）
   1. 系统还没有 Owner      → 显示初始化面板（可选口令保护）
   2. 有 Owner 但没有设备   → 显示 Owner Key + 设备名绑定表单
   3. 已绑定                → 直接放行
@@ -34,7 +35,12 @@ def render_binding_gate() -> OwnerContext | None:
     """返回已认证上下文；未认证时渲染绑定界面并返回 None。"""
     ctx = device_auth.get_current_owner()
     if ctx is not None:
+        _clear_scan_query()
         return ctx
+
+    # 手机扫码打开的链接：优先渲染扫码绑定页，不显示 Owner Key 表单
+    if _render_scan_entry():
+        return None
 
     error = device_auth.pop_auth_error()
     if error:
@@ -48,6 +54,43 @@ def render_binding_gate() -> OwnerContext | None:
 
     _render_pending_token_fallback()
     return None
+
+
+def _render_scan_entry() -> bool:
+    """如果 URL 里带扫码票据，渲染手机绑定页并返回 True。"""
+    from services.device_binding_service import QUERY_PARAM, extract_ticket, is_reachable_by_phone
+
+    raw = None
+    try:
+        raw = st.query_params.get(QUERY_PARAM)
+        if isinstance(raw, list):
+            raw = raw[0] if raw else None
+    except Exception:  # noqa: BLE001 - 非 Streamlit 运行期
+        return False
+
+    if not raw:
+        return False
+
+    if extract_ticket(str(raw)) is None:
+        st.error("绑定链接格式不正确，请在电脑上重新生成二维码。")
+        _clear_scan_query()
+        return True
+
+    from ui.device_qr_binding import render_scan_page
+
+    render_scan_page(str(raw))
+    return True
+
+
+def _clear_scan_query() -> None:
+    """绑定完成后把票据从地址栏移除，避免泄露到浏览记录/Referer。"""
+    from services.device_binding_service import QUERY_PARAM
+
+    try:
+        if QUERY_PARAM in st.query_params:
+            del st.query_params[QUERY_PARAM]
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------------------

@@ -22,7 +22,14 @@ from typing import Any, Mapping
 logger = logging.getLogger(__name__)
 
 DEFAULT_BUCKET = "study-materials"
-DEFAULT_MAX_UPLOAD_MB = 25
+#: 单文件上传上限。需求定为 50 MB；Supabase 桶的 file_size_limit 也是 50 MB。
+DEFAULT_MAX_UPLOAD_MB = 50
+#: 项目课件总容量（应用级限制，不是 Supabase 官方配额）
+DEFAULT_STORAGE_TOTAL_MB = 1024
+#: 上传前的容量预留有效期（秒），进程崩溃后自动回收
+DEFAULT_RESERVATION_TTL_SECONDS = 900
+#: 已用空间缓存秒数（避免每次 rerun 都查库）
+DEFAULT_USAGE_CACHE_SECONDS = 60
 
 #: 允许上传的扩展名 -> 规范 MIME
 ALLOWED_EXTENSIONS: dict[str, str] = {
@@ -69,6 +76,30 @@ class Settings:
     auth_token_ttl_days: int = 30
     auth_persistence_mode: str = "cookie"  # cookie | query | both
     auth_bootstrap_key: str = ""
+
+    # --- 第四阶段：存储容量（应用级限制）---
+    #: 项目课件总容量上限（字节）。默认 1 GB。
+    storage_total_bytes: int = DEFAULT_STORAGE_TOTAL_MB * 1024 * 1024
+    #: 上传预留有效期（秒）
+    storage_reservation_ttl_seconds: int = DEFAULT_RESERVATION_TTL_SECONDS
+    #: 已用空间缓存秒数；0 表示不缓存
+    storage_usage_cache_seconds: int = DEFAULT_USAGE_CACHE_SECONDS
+
+    @property
+    def storage_total_mb(self) -> float:
+        return round(self.storage_total_bytes / (1024 * 1024), 2)
+
+    @property
+    def max_upload_mb(self) -> float:
+        return round(self.max_upload_bytes / (1024 * 1024), 2)
+
+    # --- 第五阶段：扫码绑定设备 ---
+    #: 二维码里使用的对外地址；为空时从当前请求的 URL 推导
+    app_base_url: str = ""
+    #: 扫码票据有效期（秒），默认 5 分钟
+    bind_ticket_ttl_seconds: int = 300
+    #: 同一 Owner 同时最多几个未完成的扫码票据
+    bind_ticket_active_limit: int = 3
 
     @property
     def key_role(self) -> str:
@@ -245,7 +276,42 @@ def get_settings() -> Settings:
         max_mb = float(raw_mb) if raw_mb else DEFAULT_MAX_UPLOAD_MB
     except ValueError:
         max_mb = DEFAULT_MAX_UPLOAD_MB
-    max_mb = max(1.0, min(max_mb, 50.0))  # Storage 桶上限 50MB
+    # 50 MB 是需求给定的硬上限，也等于 Supabase 桶的 file_size_limit
+    max_mb = max(1.0, min(max_mb, DEFAULT_MAX_UPLOAD_MB))
+
+    # --- 第四阶段：项目总容量（应用级限制）---
+    raw_total = _first(
+        os.environ.get("STORAGE_TOTAL_MB"),
+        secrets.get("STORAGE_TOTAL_MB"),
+        dotenv.get("STORAGE_TOTAL_MB"),
+    )
+    try:
+        total_mb = float(raw_total) if raw_total else DEFAULT_STORAGE_TOTAL_MB
+    except ValueError:
+        total_mb = DEFAULT_STORAGE_TOTAL_MB
+    total_mb = max(1.0, min(total_mb, 1024.0 * 1024))  # 上限 1 TB，防误配
+
+    raw_reservation = _first(
+        os.environ.get("STORAGE_RESERVATION_TTL_SECONDS"),
+        secrets.get("STORAGE_RESERVATION_TTL_SECONDS"),
+        dotenv.get("STORAGE_RESERVATION_TTL_SECONDS"),
+    )
+    try:
+        reservation_ttl = int(raw_reservation) if raw_reservation else DEFAULT_RESERVATION_TTL_SECONDS
+    except ValueError:
+        reservation_ttl = DEFAULT_RESERVATION_TTL_SECONDS
+    reservation_ttl = max(60, min(reservation_ttl, 3600))
+
+    raw_cache = _first(
+        os.environ.get("STORAGE_USAGE_CACHE_SECONDS"),
+        secrets.get("STORAGE_USAGE_CACHE_SECONDS"),
+        dotenv.get("STORAGE_USAGE_CACHE_SECONDS"),
+    )
+    try:
+        usage_cache = int(raw_cache) if raw_cache else DEFAULT_USAGE_CACHE_SECONDS
+    except ValueError:
+        usage_cache = DEFAULT_USAGE_CACHE_SECONDS
+    usage_cache = max(0, min(usage_cache, 600))
 
     # --- 第二阶段：设备身份配置（全部有默认值，不填也能跑）---
     auth_cookie_name = (
@@ -286,6 +352,35 @@ def get_settings() -> Settings:
         dotenv.get("AUTH_BOOTSTRAP_KEY"),
     )
 
+    # --- 第五阶段：扫码绑定 ---
+    app_base_url = _first(
+        os.environ.get("APP_BASE_URL"),
+        secrets.get("APP_BASE_URL"),
+        dotenv.get("APP_BASE_URL"),
+    ).rstrip("/")
+
+    raw_bind_ttl = _first(
+        os.environ.get("BIND_TICKET_TTL_SECONDS"),
+        secrets.get("BIND_TICKET_TTL_SECONDS"),
+        dotenv.get("BIND_TICKET_TTL_SECONDS"),
+    )
+    try:
+        bind_ttl = int(raw_bind_ttl) if raw_bind_ttl else 300
+    except ValueError:
+        bind_ttl = 300
+    bind_ttl = max(60, min(bind_ttl, 1800))
+
+    raw_bind_limit = _first(
+        os.environ.get("BIND_TICKET_ACTIVE_LIMIT"),
+        secrets.get("BIND_TICKET_ACTIVE_LIMIT"),
+        dotenv.get("BIND_TICKET_ACTIVE_LIMIT"),
+    )
+    try:
+        bind_limit = int(raw_bind_limit) if raw_bind_limit else 3
+    except ValueError:
+        bind_limit = 3
+    bind_limit = max(1, min(bind_limit, 10))
+
     settings = Settings(
         supabase_url=url,
         supabase_key=key,
@@ -295,10 +390,17 @@ def get_settings() -> Settings:
         auth_token_ttl_days=ttl_days,
         auth_persistence_mode=mode,
         auth_bootstrap_key=bootstrap_key,
+        storage_total_bytes=int(total_mb * 1024 * 1024),
+        storage_reservation_ttl_seconds=reservation_ttl,
+        storage_usage_cache_seconds=usage_cache,
+        app_base_url=app_base_url,
+        bind_ticket_ttl_seconds=bind_ttl,
+        bind_ticket_active_limit=bind_limit,
     )
     logger.info(
         "配置已加载：url=%s key=%s role=%s bucket=%s max_upload=%dMB "
-        "auth_cookie=%s ttl=%dd mode=%s bootstrap_key=%s",
+        "auth_cookie=%s ttl=%dd mode=%s bootstrap_key=%s "
+        "storage_total=%sMB reservation_ttl=%ds usage_cache=%ds",
         settings.supabase_url or "<empty>",
         mask_secret(settings.supabase_key),
         settings.key_role,
@@ -308,6 +410,9 @@ def get_settings() -> Settings:
         settings.auth_token_ttl_days,
         settings.auth_persistence_mode,
         "已设置" if settings.auth_bootstrap_key else "未设置",
+        int(total_mb),
+        reservation_ttl,
+        usage_cache,
     )
     return settings
 

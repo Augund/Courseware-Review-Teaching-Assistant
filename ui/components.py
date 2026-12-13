@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import streamlit as st
+
 from models.flow_state import ReviewStage
 from models.grading_models import GradingReport, GradingStatus
 from models.outline_models import CourseOutline, ImportanceLevel
@@ -146,15 +148,258 @@ def report_summary_counts(report: GradingReport) -> dict[str, int]:
     return counts
 
 
+def format_attempt_label(summary: dict[str, Any]) -> str:
+    """历史测验下拉项文案，例如「测验 #2 · 12-13 16:57 · 得分 72」。"""
+    attempt = summary.get("attempt_no") or 1
+    stamp = fmt_dt(summary.get("created_at"))[5:]  # 去掉年份，省空间
+    score = summary.get("percent_score")
+    parts = [f"测验 #{attempt}"]
+    if stamp and stamp != "—":
+        parts.append(stamp)
+    if summary.get("question_count"):
+        parts.append(f"{summary['question_count']} 题")
+    if score is None:
+        parts.append("未批改")
+    else:
+        parts.append(f"得分 {score:g}")
+    return " · ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# 原题回顾（提交后仍可查看题目的关键函数）
+# ---------------------------------------------------------------------------
+#: 学员答案字段与批改结果字段严格同名，避免两套命名失配
+_REVIEW_GRADE_FIELDS = (
+    "user_answer",
+    "standard_answer",
+    "full_marks",
+    "awarded_marks",
+    "grading_status",
+    "explanation",
+    "knowledge_point",
+    "score_basis",
+)
+
+
+def build_question_review_rows(
+    exam: dict[str, Any] | None,
+    answers: dict[str, str] | None,
+    grades: dict[str, dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """把「公开试卷快照 + 用户答案 + 逐题批改结果」合并成逐题回顾行。
+
+    参数全部是纯数据（来自 `to_public_dict()` 与 `graded_answers()`），
+    函数本身不接触数据库，也没有任何标准答案来源，因此可以离线测试。
+
+    * 题目文字、选项、题型、分值**只来自公开试卷快照**，批改不会改写它们；
+    * 尚未批改时 `grades` 为空，行里只有题目与用户答案；
+    * 批改后合并得分、标准答案与解释。
+    """
+    questions = list((exam or {}).get("questions") or [])
+    answers = answers or {}
+    grades = grades or {}
+
+    rows: list[dict[str, Any]] = []
+    for index, question in enumerate(questions, start=1):
+        question_id = question.get("question_id") or f"q{index}"
+        answer = answers.get(question_id) or ""
+        grade = grades.get(question_id) or {}
+
+        row: dict[str, Any] = {
+            "index": index,
+            "question_id": question_id,
+            "question_type": question.get("question_type"),
+            "question_type_label": question_type_label(question.get("question_type")),
+            "question": question.get("question") or "",
+            "options": list(question.get("options") or [])
+            if question.get("options") is not None
+            else None,
+            "marks": question.get("marks"),
+            "chapter": question.get("chapter"),
+            "knowledge_point": question.get("knowledge_point"),
+            "user_answer": answer or grade.get("user_answer") or "",
+            "graded": bool(grade),
+        }
+        for field in _REVIEW_GRADE_FIELDS:
+            if field in grade:
+                row[field] = grade[field]
+        # 用户答案以提交时保存的为准（批改结果里的副本只做兜底）
+        if answer:
+            row["user_answer"] = answer
+        row["status_label"] = (
+            STATUS_LABELS.get(row.get("grading_status"), row.get("grading_status"))
+            if row["graded"]
+            else "🕓 待批改"
+        )
+        rows.append(row)
+    return rows
+
+
+def _safe_markdown(text: Any) -> str:
+    """把任意文本安全地放进 Markdown：遇到 HTML 标签就退化为纯文本块。
+
+    不用 `unsafe_allow_html`，所以模型给出的内容无法注入 HTML。
+    """
+    value = str(text or "").strip()
+    if "<" in value and ">" in value:
+        return "```\n" + value + "\n```"
+    return value or "（空）"
+
+
+def render_question_review(
+    rows: list[dict[str, Any]],
+    *,
+    show_answers: bool = True,
+) -> None:
+    """只读渲染逐题回顾。
+
+    `show_answers=True` 用于批改后（标准答案 + 解释）；
+    `show_answers=False` 用于提交后等待批改（只有题目、选项与用户答案）。
+    """
+    if not rows:
+        st.info("这次测验没有可回顾的题目。")
+        return
+
+    for row in rows:
+        if row.get("graded"):
+            title = (
+                f"{row['status_label']} · 第 {row['index']} 题 · "
+                f"{row.get('awarded_marks', 0):g}/{row.get('full_marks', row.get('marks') or 0):g} 分"
+            )
+            expanded = row.get("grading_status") != "correct"
+        else:
+            title = f"第 {row['index']} 题 · {row.get('question_type_label', '')}"
+            expanded = False
+
+        with st.expander(title, expanded=expanded):
+            meta = [row.get("question_type_label") or ""]
+            if row.get("chapter"):
+                meta.append(str(row["chapter"]))
+            if row.get("knowledge_point"):
+                meta.append(f"知识点：{row['knowledge_point']}")
+            st.caption(" · ".join(part for part in meta if part))
+
+            st.markdown(_safe_markdown(row.get("question")))
+            options = row.get("options")
+            if options:
+                st.markdown("\n".join(f"- {_safe_markdown(option)}" for option in options))
+
+            st.markdown("**你的答案**")
+            st.markdown(f"> {_safe_markdown(row.get('user_answer') or '（未作答）')}")
+
+            if show_answers and row.get("graded"):
+                st.markdown("**标准答案**")
+                st.markdown(f"> {_safe_markdown(row.get('standard_answer'))}")
+                if row.get("explanation"):
+                    st.markdown("**批改说明**")
+                    st.markdown(_safe_markdown(row.get("explanation")))
+                if row.get("score_basis"):
+                    st.caption(f"给分依据：{row['score_basis']}")
+
+
+def render_report_view(
+    report: dict[str, Any],
+    *,
+    key_prefix: str,
+    read_only_reason: str | None = None,
+) -> str | None:
+    """渲染只读成绩回顾；动作按钮只在允许继续作答时出现。
+
+    返回值：
+      "retake" / "retake_weak" —— 用户点了按钮
+      None                      —— 只读模式或没有操作
+    """
+    st.subheader(f"{score_emoji(report.get('percent_score') or 0)} 成绩结果")
+
+    percent = report.get("percent_score")
+    if percent is None:
+        st.info("这次测验还没有完成批改。")
+        col1, col2 = st.columns(2)
+        col1.metric("百分制得分", "—")
+        col2.metric("原始得分", "—")
+    else:
+        col1, col2, col3 = st.columns(3)
+        col1.metric("百分制得分", f"{percent:g}")
+        col2.metric(
+            "原始得分",
+            f"{report.get('awarded_total', 0):g} / {report.get('raw_total', 0):g}",
+        )
+        counts = report.get("counts") or {}
+        total = sum(counts.values()) or 0
+        col3.metric("正确题数", f"{counts.get('correct', 0)} / {total}")
+        st.progress(min(max(percent / 100, 0.0), 1.0))
+        summary_cols = st.columns(4)
+        summary_cols[0].caption(f"✅ 正确 {counts.get('correct', 0)}")
+        summary_cols[1].caption(f"🟡 部分 {counts.get('partial', 0)}")
+        summary_cols[2].caption(f"❌ 错误 {counts.get('incorrect', 0)}")
+        summary_cols[3].caption(f"⬜ 未答 {counts.get('unanswered', 0)}")
+
+    st.markdown("### 逐题批改")
+    render_question_review(report.get("rows") or [], show_answers=True)
+
+    weak_points = report.get("weak_points") or []
+    if weak_points:
+        st.markdown("### 🎯 薄弱知识点")
+        for weak in weak_points:
+            mastery_value = float(weak.get("mastery") or 0.0)
+            st.progress(
+                min(max(mastery_value, 0.0), 1.0),
+                text=f"{weak.get('knowledge_point')} · 得分率 {mastery_value * 100:.0f}%",
+            )
+    elif percent is not None:
+        st.success("本次没有明显薄弱知识点，保持这个状态。")
+
+    recommendations = report.get("recommendations") or []
+    if recommendations:
+        st.markdown("### 📚 复习建议")
+        for item in recommendations:
+            priority = int(item.get("priority") or 3)
+            prefix = "🔴" if priority <= 2 else "🟡" if priority == 3 else "⚪"
+            st.markdown(
+                f"- {prefix} **{item.get('knowledge_point')}**：{item.get('advice')}"
+            )
+
+    if read_only_reason:
+        st.caption(read_only_reason)
+        return None
+
+    st.divider()
+    col1, col2 = st.columns(2)
+    with col1:
+        retake = st.button(
+            "🔄 再练一套",
+            key=f"retake_{key_prefix}",
+            type="primary",
+            use_container_width=True,
+        )
+    with col2:
+        retake_weak = st.button(
+            "🎯 只练错题",
+            key=f"retake_weak_{key_prefix}",
+            use_container_width=True,
+            disabled=not weak_points,
+        )
+
+    if retake:
+        return "retake"
+    if retake_weak:
+        return "retake_weak"
+    return None
+
+
 __all__ = [
     "IMPORTANCE_LABELS",
     "QUESTION_TYPE_LABELS",
     "STAGE_HINTS",
     "STAGE_LABELS",
     "STATUS_LABELS",
+    "build_question_review_rows",
     "fmt_dt",
+    "format_attempt_label",
     "outline_to_markdown",
     "question_type_label",
+    "render_question_review",
+    "render_report_view",
     "report_summary_counts",
     "report_to_markdown",
     "score_emoji",

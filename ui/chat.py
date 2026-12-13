@@ -16,11 +16,15 @@ from agents.crewai_runtime import get_llm_config
 from auth.models import OwnerContext
 from models.flow_state import ReviewFlowState, ReviewStage
 from services import chat_service, file_service
-from services.review_service import ReviewService, StageError
+from services.review_service import ReviewService, StageError, to_public_report
+from services.storage_quota_service import format_bytes
 from ui.components import (
     STAGE_HINTS,
+    build_question_review_rows,
     fmt_dt,
+    format_attempt_label,
     outline_to_markdown,
+    render_question_review,
     report_to_markdown,
     stage_label,
 )
@@ -33,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 _UPLOAD_SIG_KEY = "_last_upload_sig"
 _ASK_MODE_KEY = "ask_mode"
+_VIEW_ATTEMPT_KEY = "_view_attempt_id"
 
 _RETAKE_PATTERNS = ("重新出题", "再来一套", "再出一套", "another quiz", "new quiz", "重新测验")
 _WEAK_PATTERNS = ("错题", "薄弱", "review my mistakes", "重练", "再练错题", "只练错")
@@ -85,7 +90,31 @@ def _render_uploader(ctx: OwnerContext, session_id: str) -> None:
         )
         st.caption("文件会上传到 Supabase 私有存储，不会保存在 Streamlit 本地磁盘。")
         if uploaded is not None:
+            _render_pending_file_info(uploaded)
             _handle_upload(ctx, session_id, uploaded)
+
+
+def _render_pending_file_info(uploaded) -> None:
+    """显示待上传文件大小，以及是否放得下（不写任何数据）。"""
+    size = int(getattr(uploaded, "size", 0) or 0)
+    if size <= 0:
+        try:
+            size = len(uploaded.getvalue())
+        except Exception:  # noqa: BLE001
+            size = 0
+    if size <= 0:
+        return
+
+    st.caption(f"📦 待上传：{uploaded.name} · {format_bytes(size)}")
+    try:
+        message = file_service.check_upload_size(size)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("上传前空间检查失败：%s", exc)
+        return
+    if message:
+        st.error(message)
+    else:
+        st.caption("空间检查通过 ✅")
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +156,9 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
 
     st.caption(f"当前阶段：{stage_label(stage)}")
 
+    # 历史测验入口放在最上面：重练会新建记录，旧试卷必须能重新打开
+    _render_attempt_picker(ctx, session_id, review)
+
     if stage is ReviewStage.AWAITING_OUTLINE_CONFIRM and review.course_outline is not None:
         action = render_outline(review.course_outline, review_id=review_id)
         if action == "start_quiz":
@@ -143,19 +175,125 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
         if answers is not None:
             _submit_and_grade(ctx, session_id, review, answers)
 
+    elif stage is ReviewStage.GRADING:
+        _render_grading_or_failed(ctx, review)
+
     elif stage in (ReviewStage.RECOMMENDATION, ReviewStage.COMPLETED):
-        if review.grading_results is not None:
-            action = render_report(review.grading_results, review_id=review_id)
+        if review.public_exam is not None:
+            action = render_report(
+                to_public_report(review),
+                review_id=review_id,
+                answers=review.user_answers,
+            )
             if action == "retake":
                 _do_retake(ctx, session_id, review, weak=False)
             elif action == "retake_weak":
                 _do_retake(ctx, session_id, review, weak=True)
+        elif review.grading_results is not None:
+            # 兜底：旧记录缺少公开试卷快照时仍能看分数
+            render_report(review.grading_results, review_id=review_id)
 
     elif stage is ReviewStage.FAILED:
         st.error(review.error or "流程中断了，请重新上传课件或新建会话。")
+        if review.public_exam is not None:
+            with st.expander("查看这次测验的原题与已提交答案", expanded=False):
+                render_report(
+                    to_public_report(review),
+                    review_id=review_id,
+                    answers=review.user_answers,
+                    read_only_reason="本次复习已中断，以下为只读回顾。",
+                )
 
     else:
         st.info(STAGE_HINTS.get(stage.value, "处理中，请稍候…"))
+
+
+def _render_grading_or_failed(ctx: OwnerContext, review: ReviewFlowState) -> None:
+    """已提交、尚未批改完成：仍然展示完整原题与用户答案（只读）。
+
+    这是“题目不能因为阶段变化而消失”的关键分支；批改失败也不会丢题。
+    """
+    st.info(STAGE_HINTS.get(ReviewStage.GRADING.value, "答案已提交，正在批改…"))
+    if review.public_exam is None:
+        _render_submitted_answers(review.user_answers)
+        return
+
+    st.markdown("### 📄 本次测验原题（只读）")
+    st.caption("答案已提交。批改完成前不显示标准答案与评分规则。")
+    render_question_review(
+        build_question_review_rows(
+            review.public_exam.to_public_dict(), review.user_answers, {}
+        ),
+        show_answers=False,
+    )
+
+
+def _render_submitted_answers(answers: dict[str, str]) -> None:
+    """没有试卷快照时的最小兜底：只列出已提交的答案。"""
+    if not answers:
+        return
+    with st.expander("已提交的答案", expanded=False):
+        for question_id, answer in answers.items():
+            st.markdown(f"- `{question_id}`：{answer or '（未作答）'}")
+
+
+# ---------------------------------------------------------------------------
+# 历史测验
+# ---------------------------------------------------------------------------
+def _render_attempt_picker(
+    ctx: OwnerContext,
+    session_id: str,
+    review: ReviewFlowState,
+) -> None:
+    """历史测验下拉：查看任意一次已生成的试卷（只读）。"""
+    attempts = _load_attempts(ctx, session_id)
+    if not attempts:
+        st.session_state.pop(_VIEW_ATTEMPT_KEY, None)
+        return
+
+    options = [item["review_id"] for item in attempts]
+    labels = {item["review_id"]: format_attempt_label(item) for item in attempts}
+    latest_id = attempts[0]["review_id"]
+
+    if len(attempts) == 1 and options[0] == review.review_id:
+        return  # 还没有历史测验，不占版面
+
+    remembered = st.session_state.get(_VIEW_ATTEMPT_KEY)
+    index = options.index(remembered) if remembered in options else 0
+    chosen = st.selectbox(
+        f"🧭 本次会话的测验记录（共 {len(attempts)} 次）",
+        options=options,
+        index=index,
+        format_func=lambda rid: labels.get(rid, rid),
+        key=f"attempt_picker_{session_id}",
+    )
+    if chosen is None:
+        return
+    st.session_state[_VIEW_ATTEMPT_KEY] = chosen
+
+    if chosen == latest_id:
+        if len(attempts) > 1:
+            st.caption("当前显示最近一次测验；选择其它项可以回看旧试卷。")
+        return
+
+    previous = _load_attempt(ctx, chosen)
+    if previous is None:
+        return
+
+    st.markdown("### 🕘 历史测验（只读）")
+    st.caption(
+        f"{labels.get(chosen, chosen)} · 阶段：{stage_label(previous.current_stage)}"
+        " · 以下内容不会推进当前流程"
+    )
+    if previous.public_exam is not None:
+        render_report(
+            to_public_report(previous),
+            review_id=chosen,
+            answers=previous.user_answers,
+            read_only_reason="历史测验为只读；如需重练，请回到最近一次测验。",
+        )
+    elif previous.grading_results is not None:
+        render_report(previous.grading_results, review_id=chosen)
 
 
 def _render_no_review_hint() -> None:
@@ -180,6 +318,12 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
         data = uploaded.getvalue()
     except Exception as exc:  # noqa: BLE001
         st.error(f"读取上传文件失败：{exc}")
+        return
+
+    # 上传前先检查：超 50 MB 或项目剩余空间不足时直接拒绝，不触碰 Storage
+    preflight = file_service.check_upload_size(len(data))
+    if preflight:
+        st.error(preflight)
         return
 
     service = ReviewService()
@@ -221,7 +365,11 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
 
     except Exception as exc:  # noqa: BLE001
         logger.exception("课件处理失败")
-        st.error(f"课件处理失败：{exc}")
+        message = str(exc)
+        if "空间不足" in message or "超过" in message:
+            st.error(f"课件未能保存：{message}")
+        else:
+            st.error(f"课件处理失败：{message}")
 
 
 # ---------------------------------------------------------------------------
@@ -298,11 +446,12 @@ def _do_retake(
 ) -> None:
     service = ReviewService()
     try:
-        with st.status("正在重新出题…", expanded=False) as status:
+        with st.status("正在重新出题（会新建一次测验）…", expanded=False) as status:
+            # retake 新建 review 记录，旧试卷/答案/成绩原样保留
             state = (
                 service.retake_weak(ctx, review) if weak else service.retake(ctx, review)
             )
-            status.update(label="新试卷已生成", state="complete")
+            status.update(label="新试卷已生成（旧测验已归档，可在历史测验里回看）", state="complete")
     except StageError as exc:
         st.warning(str(exc))
         return
@@ -311,12 +460,14 @@ def _do_retake(
         st.error(f"重新出题失败：{exc}")
         return
 
+    st.session_state[_VIEW_ATTEMPT_KEY] = state.review_id
     label = "错题重练" if weak else "新一轮测验"
     chat_service.try_add_message(
         ctx,
         session_id,
         "assistant",
-        f"已生成{label}，共 {len(state.exam_questions)} 题。",
+        f"已生成{label}（第 {state.attempt_no} 次），共 {len(state.exam_questions)} 题。"
+        "上一份试卷仍然保留，可在「历史测验」中回看。",
         "quiz",
     )
     st.rerun()
@@ -338,12 +489,16 @@ def _render_input(
     chat_service.try_add_message(ctx, session_id, "user", prompt)
     lower = prompt.lower()
 
+    # 明确“再练错题”优先；只命中重练关键词时才普通重练。
+    # （"重新出题" 与 "错题" 可能同时出现，不能因关键词顺序不同而误判）
+    wants_weak = any(k in lower for k in _WEAK_PATTERNS)
+    wants_retake = any(k in lower for k in _RETAKE_PATTERNS)
+
     try:
-        if review is not None and any(k in lower for k in _RETAKE_PATTERNS):
-            _do_retake(ctx, session_id, review, weak=False)
-            return
-        if review is not None and any(k in lower for k in _WEAK_PATTERNS):
-            _do_retake(ctx, session_id, review, weak=True)
+        if review is not None and (wants_retake or wants_weak):
+            # retake 会新建 review 并进入“等待作答”，此时旧 state 已不是最新记录，
+            # 不能继续在它上面推进，必须刷新页面拿到新记录。
+            _do_retake(ctx, session_id, review, weak=wants_weak)
             return
         _answer_question(ctx, session_id, review, prompt, messages)
     except Exception as exc:  # noqa: BLE001
@@ -409,6 +564,25 @@ def _load_review(ctx: OwnerContext, session_id: str) -> ReviewFlowState | None:
         logger.warning("恢复复习状态失败：%s", exc)
         st.warning(f"复习状态读取失败（不影响聊天）：{exc}")
         return None
+
+
+def _load_attempt(ctx: OwnerContext, review_id: str) -> ReviewFlowState | None:
+    """只读加载历史测验；失败时给出提示但不影响当前页面。"""
+    try:
+        return ReviewService().load_attempt(ctx, review_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取历史测验失败：%s", exc)
+        st.warning(f"历史测验读取失败：{exc}")
+        return None
+
+
+def _load_attempts(ctx: OwnerContext, session_id: str) -> list[dict]:
+    """历史测验列表；任何异常都降级为空列表，不影响主流程。"""
+    try:
+        return ReviewService().list_attempts(ctx, session_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取历史测验列表失败：%s", exc)
+        return []
 
 
 def _load_messages(ctx: OwnerContext, session_id: str) -> list[dict]:

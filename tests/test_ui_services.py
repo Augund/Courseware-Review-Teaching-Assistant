@@ -28,7 +28,7 @@ from models.grading_models import (  # noqa: E402
 )
 from models.outline_models import CourseOutline  # noqa: E402
 from services import chat_service, file_service  # noqa: E402
-from services.review_service import ReviewService  # noqa: E402
+from services.review_service import ReviewService, StageError  # noqa: E402
 from tests.fakes import SAMPLE_TEXT, make_service, outline_runner  # noqa: E402
 from tests.harness import (  # noqa: E402
     Harness,
@@ -182,6 +182,7 @@ def main() -> int:
         h.assert_that("识别出薄弱点", lambda: _gte(len(state.grading_results.weak_points), 1))
 
         first_exam_id = state.public_exam.exam_id
+        first_review_id = state.review_id
         retaken = h.check("retake() 重新出题", lambda: service.retake(ctx, state))
         if retaken is not None:
             h.assert_that(
@@ -190,6 +191,29 @@ def main() -> int:
             h.assert_that(
                 "新试卷题目数仍为 5", lambda: _eq(len(retaken.exam_questions), 5)
             )
+            h.assert_that(
+                "重练创建了新复习记录（不覆盖旧卷）",
+                lambda: _neq(retaken.review_id, first_review_id),
+            )
+            h.assert_that(
+                "旧复习记录仍可读且保留原卷",
+                lambda: _eq(
+                    len(
+                        service.load(ctx, first_review_id).public_exam.questions
+                    ),
+                    5,
+                ),
+            )
+            h.assert_that(
+                "历史测验列表包含新旧两次",
+                lambda: _eq(len(service.list_attempts(ctx, session["id"])), 2),
+            )
+
+        h.expect(
+            "同一份试卷不能二次出题",
+            lambda: service.generate_exam(ctx, retaken),
+            StageError,
+        )
 
         weak_state = service.submit_answers(
             ctx,

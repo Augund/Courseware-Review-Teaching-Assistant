@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 _CONFIRM_REVOKE = "_confirm_revoke_device"
 _NEW_KEY = "_rotated_owner_key"
+_ACTIVE_TICKET = "_active_bind_ticket"
 
 
 def render_device_management(ctx: OwnerContext) -> None:
@@ -36,6 +37,8 @@ def render_device_management(ctx: OwnerContext) -> None:
 
     _render_rotated_key()
 
+    _render_qr_binding(ctx)
+
     devices = _load_devices(ctx)
     if devices is None:
         return
@@ -47,6 +50,191 @@ def render_device_management(ctx: OwnerContext) -> None:
     st.divider()
     _render_key_rotation(ctx)
     _render_unbind_current(ctx)
+
+
+# ---------------------------------------------------------------------------
+# 扫码绑定新设备
+# ---------------------------------------------------------------------------
+def _render_qr_binding(ctx: OwnerContext) -> None:
+    """生成二维码 → 等待手机申请 → 批准/拒绝 → 显示结果。
+
+    状态全部来自数据库，因此刷新页面、换标签页都不会丢。
+    """
+    from services import device_binding_service as binding
+    from services import qr_service
+
+    st.markdown("### 📱 扫码绑定新设备")
+    st.caption(
+        "用手机扫码打开绑定页，手机提交申请后**在这里批准**，"
+        "手机即可获得自己的设备凭证并与本机共享同一 Owner 的数据。"
+    )
+
+    ticket = st.session_state.get(_ACTIVE_TICKET)
+    if ticket:
+        _render_active_ticket(ctx, binding, qr_service, ticket)
+        return
+
+    if st.button("生成二维码", key="start_qr_binding", use_container_width=True):
+        try:
+            handle = binding.request_ticket(ctx)
+        except binding.BindingError as exc:
+            st.error(str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("生成扫码票据失败")
+            st.error(f"生成失败：{exc}")
+            return
+        st.session_state[_ACTIVE_TICKET] = {
+            "ticket_id": handle.ticket_id,
+            "url": handle.url,
+            "raw_ticket": handle.raw_ticket,
+        }
+        st.rerun()
+
+
+def _render_active_ticket(ctx: OwnerContext, binding, qr_service, ticket: dict) -> None:
+    """渲染「已生成二维码」的区域，并轮询状态。"""
+    url = ticket.get("url") or ""
+    # 用 code 块展示链接：避免 Markdown 把票据里的 _ / - 解析成格式
+    st.caption("手机也可以直接打开这个链接：")
+    st.code(url, language=None)
+
+    if not binding.is_reachable_by_phone(url):
+        st.warning(
+            "当前地址手机打不开（localhost / 未配置 APP_BASE_URL）。\n\n"
+            "请在 Secrets 里设置 `APP_BASE_URL`（例如 `https://你的应用.streamlit.app`），"
+            "本地测试可填电脑的局域网地址 `http://192.168.x.x:8501`。"
+        )
+
+    qr = qr_service.render_qr(url)
+    if qr.available:
+        st.image(qr.png_bytes, caption="用手机相机扫描", width=220)
+    else:
+        st.info(f"当前环境无法生成二维码图片（{qr.reason}），请用手机直接打开上面的链接。")
+    st.caption("⚠️ 链接等同于一次性的绑定请求，请勿转发给他人；过期后自动失效。")
+
+    try:
+        from streamlit import fragment
+    except Exception:  # noqa: BLE001
+        fragment = None
+
+    if fragment is not None:
+        panel = fragment(run_every=2)(_render_ticket_status)
+    else:
+        panel = _render_ticket_status
+    panel(ctx, binding, ticket)
+
+
+def _render_ticket_status(ctx: OwnerContext, binding, ticket: dict) -> None:
+    """轮询票据状态并渲染对应按钮（电脑端）。"""
+    ticket_id = ticket.get("ticket_id") or ""
+    try:
+        view = binding.status(ctx, ticket_id)
+    except Exception as exc:  # noqa: BLE001
+        st.warning(f"暂时无法获取绑定状态：{exc}")
+        return
+
+    if view is None:
+        st.error("绑定请求已丢失，请重新生成二维码。")
+        _clear_active_ticket()
+        return
+
+    state = view.get("state")
+    remaining = binding.format_remaining(view.get("remaining_seconds") or 0)
+
+    if state == "pending":
+        st.info(f"⏳ 等待手机扫码…（剩余 {remaining}）")
+        _render_cancel_ticket(ctx)
+        return
+
+    if state == "requested":
+        st.warning("📲 有新设备请求绑定，请确认是否是你本人操作：")
+        with st.container(border=True):
+            st.markdown(f"**设备名称：** {view.get('device_name') or '（未命名）'}")
+            ua = view.get("user_agent") or ""
+            if ua:
+                st.caption(f"User-Agent：{ua[:120]}")
+            st.caption(f"链接剩余有效时间：{remaining}")
+
+        col1, col2 = st.columns(2)
+        if col1.button("✅ 批准", key="approve_bind", type="primary", use_container_width=True):
+            _approve(ctx, binding, ticket_id)
+        if col2.button("❌ 拒绝", key="reject_bind", use_container_width=True):
+            _reject(ctx, binding, ticket_id)
+        return
+
+    if state == "approved":
+        st.success(f"✅ 已批准，等待手机领取设备凭证…（剩余 {remaining}）")
+        with st.container(border=True):
+            st.markdown(f"**设备名称：** {view.get('device_name') or '（未命名）'}")
+        col1, col2 = st.columns(2)
+        if col1.button("撤销这次批准", key="revert_approve", use_container_width=True):
+            _reject(ctx, binding, ticket_id)
+        if col2.button("结束", key="close_ticket", use_container_width=True):
+            _clear_active_ticket()
+            st.rerun()
+        return
+
+    if state == "consumed":
+        st.success(
+            f"🎉 绑定成功：{view.get('device_name') or '新设备'} 已加入。"
+            "它拥有独立的设备凭证，可在下方设备列表里随时撤销。"
+        )
+        if st.button("完成", key="finish_bind", type="primary", use_container_width=True):
+            _clear_active_ticket()
+            st.rerun()
+        return
+
+    if state == "expired":
+        st.error("二维码已过期，请重新生成。")
+    elif state == "cancelled":
+        st.warning("这次绑定已被取消或拒绝。")
+    else:
+        st.warning(f"未知状态：{state}")
+
+    if st.button("重新生成二维码", key="regen_bind"):
+        _clear_active_ticket()
+        st.rerun()
+
+
+def _render_cancel_ticket(ctx: OwnerContext) -> None:
+    if st.button("取消这次绑定", key="cancel_ticket", use_container_width=True):
+        _cancel(ctx)
+
+
+def _approve(ctx: OwnerContext, binding, ticket_id: str) -> None:
+    try:
+        binding.approve(ctx, ticket_id)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"批准失败：{exc}")
+        return
+    st.rerun()
+
+
+def _reject(ctx: OwnerContext, binding, ticket_id: str) -> None:
+    try:
+        binding.reject(ctx, ticket_id)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"操作失败：{exc}")
+        return
+    st.rerun()
+
+
+def _cancel(ctx: OwnerContext) -> None:
+    from services import device_binding_service as binding
+
+    ticket = st.session_state.get(_ACTIVE_TICKET) or {}
+    try:
+        if ticket.get("ticket_id"):
+            binding.cancel(ctx, ticket["ticket_id"])
+    except Exception as exc:  # noqa: BLE001
+        st.warning(f"取消失败：{exc}")
+    _clear_active_ticket()
+    st.rerun()
+
+
+def _clear_active_ticket() -> None:
+    st.session_state.pop(_ACTIVE_TICKET, None)
 
 
 # ---------------------------------------------------------------------------
