@@ -88,6 +88,7 @@ def _render_qr_binding(ctx: OwnerContext) -> None:
             "ticket_id": handle.ticket_id,
             "url": handle.url,
             "raw_ticket": handle.raw_ticket,
+            "url_source": handle.url_source,
         }
         st.rerun()
 
@@ -95,22 +96,36 @@ def _render_qr_binding(ctx: OwnerContext) -> None:
 def _render_active_ticket(ctx: OwnerContext, binding, qr_service, ticket: dict) -> None:
     """渲染「已生成二维码」的区域，并轮询状态。"""
     url = ticket.get("url") or ""
+    source = ticket.get("url_source") or ""
+
+    # 地址来源提示：自动推断成功时只做轻提示，不再报错
+    if source == "detected-lan":
+        st.caption("已自动使用本机局域网地址，请确保手机与电脑连在同一个 Wi-Fi。")
+    elif source == "loopback-only":
+        st.warning(
+            "自动识别到的地址是 localhost，且没有探测到局域网 IP。\n\n"
+            "请用 `http://<电脑局域网IP>:8501` 打开本站后再生成二维码，"
+            "或直接把下面的链接发到手机上打开。"
+        )
+    elif source == "none":
+        st.warning(
+            "当前会话拿不到可访问的应用地址。\n\n"
+            "请通过 `http(s)://` 地址访问本站（不要用本地文件或代理），"
+            "或直接在手机浏览器打开下面的链接。"
+        )
+
     # 用 code 块展示链接：避免 Markdown 把票据里的 _ / - 解析成格式
     st.caption("手机也可以直接打开这个链接：")
     st.code(url, language=None)
 
-    if not binding.is_reachable_by_phone(url):
-        st.warning(
-            "当前地址手机打不开（localhost / 未配置 APP_BASE_URL）。\n\n"
-            "请在 Secrets 里设置 `APP_BASE_URL`（例如 `https://你的应用.streamlit.app`），"
-            "本地测试可填电脑的局域网地址 `http://192.168.x.x:8501`。"
-        )
+    if not binding.is_reachable_by_phone(url) and source not in ("loopback-only", "none"):
+        st.warning("当前链接指向本机地址，手机无法访问。")
 
     qr = qr_service.render_qr(url)
     if qr.available:
         st.image(qr.png_bytes, caption="用手机相机扫描", width=220)
     else:
-        st.info(f"当前环境无法生成二维码图片（{qr.reason}），请用手机直接打开上面的链接。")
+        st.info(f"无法生成二维码图片（{qr.reason}），请用上面的链接在手机打开。")
     st.caption("⚠️ 链接等同于一次性的绑定请求，请勿转发给他人；过期后自动失效。")
 
     try:

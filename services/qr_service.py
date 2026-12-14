@@ -61,13 +61,13 @@ def generate_qr_png(url: str, *, box_size: int = 8, border: int = 2) -> bytes | 
 
 def render_qr(url: str, **kwargs: Any) -> QrResult:
     """返回二维码结果；`available=False` 时调用方需展示文本链接。"""
-    if not url:
+    target = (url or "").strip()
+    if not target:
         return QrResult(None, url, False, "链接为空")
-    if not url.startswith("http"):
-        # 相对路径（例如没配置 APP_BASE_URL 时的 ?bind_ticket=...）
-        return QrResult(None, url, False, "尚未配置可访问的应用地址（APP_BASE_URL）")
+    if not target.startswith("http"):
+        return QrResult(None, url, False, "尚未确定可访问的应用地址")
 
-    png = generate_qr_png(url, **kwargs)
+    png = generate_qr_png(target, **kwargs)
     if png is None:
         return QrResult(None, url, False, "当前环境未安装 qrcode，请使用链接打开")
     return QrResult(png, url, True, None)

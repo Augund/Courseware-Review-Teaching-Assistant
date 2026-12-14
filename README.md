@@ -164,7 +164,7 @@ OPENAI_BASE_URL = "https://api.deepseek.com/v1"   # 官方 OpenAI 可留空
 # 可选
 # STORAGE_RESERVATION_TTL_SECONDS = 900   # 上传预留有效期
 # STORAGE_USAGE_CACHE_SECONDS = 60        # 已用空间缓存
-# APP_BASE_URL = "https://YOUR-APP.streamlit.app"  # 扫码绑定用的对外地址
+# APP_BASE_URL = "https://YOUR-APP.streamlit.app"  # 可选：覆盖自动推断的扫码地址
 # BIND_TICKET_TTL_SECONDS = 300           # 二维码有效期（5 分钟）
 # BIND_TICKET_ACTIVE_LIMIT = 3            # 同时未完成的二维码数量
 # DEVICE_TOKEN_TTL_DAYS = 30
@@ -213,7 +213,7 @@ streamlit run app.py
 ```bash
 streamlit run app.py --server.address 0.0.0.0
 # 手机访问 http://<电脑局域网IP>:8501
-# 用扫码绑定时，把 APP_BASE_URL 设成 http://<电脑局域网IP>:8501（不能用 localhost）
+# 扫码绑定无需额外配置：会自动使用你当前访问的地址（localhost 会自动换成局域网 IP）
 ```
 
 ### 扫码绑定新设备
@@ -226,6 +226,9 @@ streamlit run app.py --server.address 0.0.0.0
 
 要点：
 
+- **应用地址自动推断**：默认直接使用你当前浏览器访问的地址（Cloud 即正式域名，局域网即电脑 IP）；
+  本地用 `localhost` 打开时会自动换成电脑的局域网 IP。**无需配置 `APP_BASE_URL`**，
+  仅在自动推断不符合预期时才用它覆盖。
 - 二维码**只**包含一次性票据（`bt_` 前缀），不含 Owner Key，也不含任何 Device Token
 - 票据 5 分钟过期、只能用一次；电脑可随时「拒绝 / 取消 / 撤销批准」
 - 手机领取 Token 还需要只存在于本浏览器会话的 claim secret；刷新丢失时会**失败关闭**，需重新扫码
@@ -288,7 +291,8 @@ python -m tests.test_app_smoke        # 第四阶段：AppTest 冒烟
 | `column ... does not exist` | 迁移没跑 | 依次执行 0002、0003 |
 | 上传提示「请先执行 0004_storage_quota.sql」 | 容量函数/表不存在 | 执行 `database/migrations/0004_storage_quota.sql` |
 | 扫码提示「请先执行 0005_device_qr_binding.sql」 | 票据表/函数不存在 | 执行 `database/migrations/0005_device_qr_binding.sql` |
-| 扫码后手机打开是空白/错误页 | `APP_BASE_URL` 是 localhost 或用相对路径 | 设为正式域名或局域网 IP（不能是 `localhost`） |
+| 扫码后手机打开是空白页 | 手机与电脑不在同一网络 | 本地测试用同一 Wi-Fi；Cloud 部署不会出现此问题 |
+| 提示「自动识别到的地址是 localhost」 | 本地访问且探测不到局域网 IP | 用 `http://<电脑局域网IP>:8501` 打开本站后再生成二维码 |
 | 手机一直「等待电脑批准」 | 电脑上还没点批准 | 在设备管理里点「批准」；二维码过期则重新生成 |
 | 手机提示「申请凭证已丢失」 | 刷新/换浏览器导致 claim secret 丢失 | 电脑上取消这次绑定，重新扫码 |
 | 扫码时不能生成二维码图片 | 未安装 `qrcode` | `pip install "qrcode[pil]"`；不装也可以直接用链接绑定 |

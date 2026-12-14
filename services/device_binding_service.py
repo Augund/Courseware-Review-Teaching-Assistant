@@ -28,7 +28,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from auth import device_auth
 from auth.guards import ensure_authenticated
@@ -69,25 +69,160 @@ class TicketHandle:
     url: str
     expires_at: Any
     ttl_seconds: int
+    #: 链接基地址的来源：explicit / config / detected / detected-lan / none
+    url_source: str = "explicit"
 
     def remaining_seconds(self, *, now: datetime | None = None) -> int:
         return remaining_seconds(self.expires_at, now=now)
 
 
 # ---------------------------------------------------------------------------
-# 二维码地址
+# 二维码地址（自动推断，无需手工配置 APP_BASE_URL）
 # ---------------------------------------------------------------------------
-def build_bind_url(raw_ticket: str, *, base_url: str | None = None) -> str:
-    """把票据拼成扫码地址。
+#: 手机/其它设备打不开的地址特征
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1")
+#: 非公网、但局域网内可访问的地址前缀（RFC1918 / 链路本地）
+_PRIVATE_PREFIXES = (
+    "10.",
+    "192.168.",
+    "172.16.", "172.17.", "172.18.", "172.19.",
+    "172.20.", "172.21.", "172.22.", "172.23.",
+    "172.24.", "172.25.", "172.26.", "172.27.",
+    "172.28.", "172.29.", "172.30.", "172.31.",
+    "169.254.",
+)
 
-    优先使用显式 base_url / APP_BASE_URL；都没有时（例如本地 localhost）
-    返回相对路径，由 UI 提示用户先配置 APP_BASE_URL。
+
+def _split_host(url: str) -> str | None:
+    """取出 URL 的 host（不含端口）。"""
+    try:
+        parsed = urlsplit(url)
+    except Exception:  # noqa: BLE001
+        return None
+    return (parsed.hostname or "").lower() or None
+
+
+def is_local_host(host: str | None) -> bool:
+    """localhost / 127.0.0.1 / 0.0.0.0 这类“只有本机能访问”的地址。"""
+    value = (host or "").strip().lower()
+    if not value:
+        return True
+    if value in _LOCAL_HOSTS:
+        return True
+    return value.startswith("127.")
+
+
+def is_private_host(host: str | None) -> bool:
+    """局域网地址（手机通常能访问，外网不能）。"""
+    value = (host or "").strip().lower()
+    return any(value.startswith(prefix) for prefix in _PRIVATE_PREFIXES)
+
+
+def browser_base_url() -> str | None:
+    """从当前浏览器请求里取应用地址（scheme + host + path）。
+
+    Streamlit ≥ 1.37 提供 `st.context.url`，它就是用户浏览器地址栏里的地址，
+    因此 Cloud 部署、局域网访问都能直接拿到正确域名，**不需要手工配置**。
+    非 Streamlit 运行期或旧版本返回 None。
     """
-    base = (base_url or get_settings().app_base_url or "").strip().rstrip("/")
-    path = "?" + urlencode({QUERY_PARAM: raw_ticket})
+    try:
+        import streamlit as st
+
+        url = st.context.url
+    except Exception:  # noqa: BLE001
+        return None
+
+    value = (url or "").strip()
+    if not value.startswith("http"):
+        return None
+
+    try:
+        parsed = urlsplit(value)
+    except Exception:  # noqa: BLE001
+        return None
+    if not parsed.scheme or not parsed.netloc:
+        return None
+
+    base = f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"
+    return base.rstrip("/") or None
+
+
+def detect_lan_ip() -> str | None:
+    """探测本机在局域网中的 IP（UDP connect 只选路由，不真正发包）。"""
+    import socket
+
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.3)
+        sock.connect(("8.8.8.8", 80))
+        candidate = sock.getsockname()[0]
+        if candidate and not is_local_host(candidate):
+            return candidate
+    except Exception:  # noqa: BLE001 - 无网络时回退到枚举
+        pass
+    finally:
+        try:
+            if sock is not None:
+                sock.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            candidate = info[4][0]
+            if is_private_host(candidate) and not is_local_host(candidate):
+                return candidate
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def resolve_base_url(explicit: str | None = None) -> tuple[str | None, str]:
+    """按优先级确定扫码链接基地址，返回 `(base_url, source)`。
+
+    1. 调用方显式传入（测试/特殊场景）
+    2. Secrets 里的 `APP_BASE_URL`（仍支持，但**不再是必需**）
+    3. 当前浏览器访问地址 `st.context.url`（Cloud 与局域网访问都正确）
+    4. 若第 3 步是 localhost → 换成服务器探测到的局域网 IP
+
+    `base_url` 为 None 表示确实无法确定（例如命令行环境）。
+    """
+    base = (explicit or "").strip()
+    if base:
+        return base.rstrip("/"), "explicit"
+
+    configured = (get_settings().app_base_url or "").strip()
+    if configured:
+        return configured.rstrip("/"), "config"
+
+    detected = browser_base_url()
+    if not detected:
+        return None, "none"
+
+    if is_local_host(_split_host(detected)):
+        lan_ip = detect_lan_ip()
+        if not lan_ip:
+            return None, "loopback-only"
+        parsed = urlsplit(detected)
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme}://{lan_ip}{port}{parsed.path or '/'}".rstrip("/"), "detected-lan"
+
+    return detected, "detected"
+
+
+def build_bind_url(
+    raw_ticket: str,
+    *,
+    base_url: str | None = None,
+    resolved: tuple[str | None, str] | None = None,
+) -> str:
+    """把票据拼成扫码地址（显式 > 配置 > 浏览器地址自动推断）。"""
+    base, _source = resolved if resolved is not None else resolve_base_url(base_url)
+    suffix = "?" + urlencode({QUERY_PARAM: raw_ticket})
     if not base:
-        return path
-    return base + path
+        return suffix
+    return base.rstrip("/") + suffix
 
 
 def is_reachable_by_phone(url: str) -> bool:
@@ -95,9 +230,7 @@ def is_reachable_by_phone(url: str) -> bool:
     lowered = (url or "").lower()
     if not lowered.startswith("http"):
         return False
-    return not any(
-        marker in lowered for marker in ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
-    )
+    return not is_local_host(_split_host(lowered))
 
 
 def extract_ticket(raw: str | None) -> str | None:
@@ -133,12 +266,14 @@ def request_ticket(
         hash_token(raw),
         ttl_seconds=settings.bind_ticket_ttl_seconds,
     )
+    resolved = resolve_base_url(base_url)
     handle = TicketHandle(
         ticket_id=row["id"],
         raw_ticket=raw,
-        url=build_bind_url(raw, base_url=base_url),
+        url=build_bind_url(raw, base_url=base_url, resolved=resolved),
         expires_at=row.get("expires_at"),
         ttl_seconds=settings.bind_ticket_ttl_seconds,
+        url_source=resolved[1],
     )
     logger.info(
         "已生成扫码绑定票据：owner=%s device=%s ticket=%s",
@@ -325,7 +460,12 @@ def submit_request(
     *,
     user_agent: str | None = None,
 ) -> RequestResult:
-    """手机端申请绑定：状态 pending → requested，并返回 claim secret。"""
+    """手机端申请绑定：状态 pending → requested，并返回 claim secret。
+
+    **先校验票据本身**：格式 → 存在 → 状态仍为 pending → 未过期。
+    （过期检查必须在这里做：数据库的条件更新只看 `state='pending'`，
+      并不会自动判断 `expires_at`，否则过期票据仍能申请成功。）
+    """
     raw = extract_ticket(raw_ticket)
     if raw is None:
         raise BindingError(MSG_INVALID)
@@ -336,9 +476,23 @@ def submit_request(
     if len(name) > device_repository.DEVICE_NAME_MAX:
         raise ValidationError(f"设备名称不能超过 {device_repository.DEVICE_NAME_MAX} 个字符")
 
+    ticket_hash = hash_token(raw)
+    row = tickets.get_by_hash(ticket_hash)
+    if row is None:
+        raise BindingError(MSG_INVALID)
+    if row.get("state") != tickets.STATE_PENDING:
+        raise BindingError(MSG_INVALID)
+    if remaining_seconds(row.get("expires_at")) <= 0:
+        # 顺手把过期状态落库，让电脑端/后续查询看到 consistent 的状态
+        try:
+            tickets.expire_stale(row.get("owner_id") or "")
+        except Exception:  # noqa: BLE001 - 清理失败不掩盖“已过期”这一事实
+            logger.debug("标记过期票据失败", exc_info=True)
+        raise BindingError("二维码已过期，请在电脑上重新生成。")
+
     claim = generate_bind_claim()
     updated = tickets.mark_requested(
-        hash_token(raw),
+        ticket_hash,
         claim_hash=hash_token(claim),
         device_name=name,
         user_agent=user_agent,
@@ -484,19 +638,24 @@ __all__ = [
     "TicketHandle",
     "TicketPreview",
     "approve",
+    "browser_base_url",
     "build_bind_url",
     "cancel",
     "cancel_from_phone",
     "claim",
+    "detect_lan_ip",
     "extract_ticket",
     "format_remaining",
     "inspect_ticket",
+    "is_local_host",
+    "is_private_host",
     "is_reachable_by_phone",
     "on_device_revoked",
     "reject",
     "remaining_seconds",
     "request_status",
     "request_ticket",
+    "resolve_base_url",
     "status",
     "submit_request",
 ]

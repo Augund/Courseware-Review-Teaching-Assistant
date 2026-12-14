@@ -1,13 +1,64 @@
 # 阶段交接报告 · Phase 3（扫码绑定设备）
 
 - 阶段：第三阶段 —— 二维码扫码绑定新设备
-- 状态：**代码完成，离线测试全部通过；真实 DB 验收阻塞在「未执行 0005 迁移」**
-- 数据库迁移：**新增 `database/migrations/0005_device_qr_binding.sql`，尚未执行**
+- 状态：**已完成并通过真实数据库验收（71/71）**
+- 数据库迁移：`database/migrations/0005_device_qr_binding.sql` —— **已由用户执行**
 - 已完成日期：2026-12-14
 
-> 按你的指示，本阶段**只编写迁移文件，没有在 Supabase 上执行任何 SQL**。
-> 因此真实数据库验收（`tests/test_qr_binding.py`）尚未运行。
-> 实测确认当前库中 `device_bind_tickets` 不存在（PGRST205）。
+---
+
+## 0. 验收补充记录（2026-12-14）
+
+### 0.1 应用地址改为自动推断（不再要求 `APP_BASE_URL`）
+
+用户反馈：未配置 `APP_BASE_URL` 时，页面报「当前地址手机打不开」且无法生成二维码。
+
+原因：旧实现只读 `APP_BASE_URL`，从未使用 `st.context.url`（浏览器地址栏里的地址）。
+
+修复（改 `services/device_binding_service.py`、`services/qr_service.py`、`ui/device_management.py`）：
+
+新增 `resolve_base_url()`，优先级：
+
+1. 调用方显式传入（测试）
+2. Secrets 的 `APP_BASE_URL`（保留为**可选**覆盖项）
+3. `st.context.url` —— Cloud 自动得到正式域名，局域网自动得到电脑 IP
+4. 若第 3 步是 `localhost` / `127.0.0.1`，自动替换为服务器探测到的局域网 IP（`detect_lan_ip()`）
+
+验证结果（模拟浏览器地址）：
+
+| 浏览器地址 | 自动解析结果 | 来源 |
+|---|---|---|
+| `https://my-app.streamlit.app/` | `https://my-app.streamlit.app` | `detected` |
+| `http://192.168.1.5:8501/` | `http://192.168.1.5:8501` | `detected` |
+| `http://localhost:8501/` | `http://10.72.115.171:8501` | `detected-lan` |
+| 拿不到地址 | 相对路径 + 明确提示 | `none` |
+
+`TicketHandle` 新增 `url_source` 字段，电脑端按来源给出对应提示。
+离线测试从 39 项增加到 **56 项**（新增地址推断/回退/斜杠处理用例）。
+
+### 0.2 真实 DB 验收发现并修复一个缺陷
+
+首次运行 `tests.test_qr_binding`：**69/71**，失败 2 项：
+
+```
+- 过期票据无法申请: 预期 BindingError，但正常返回
+- 过期后状态被推进为 expired: 期望 'expired'，实际 'requested'
+```
+
+**根因（产品缺陷，非测试问题）**：`submit_request()` 只依赖数据库的条件更新
+`WHERE state='pending'`，而该条件**不检查 `expires_at`**，导致已过期的票据
+仍能被手机提交申请。`inspect_ticket()` 与 RPC 的 claim 都有过期校验，唯独这里漏了。
+
+**修复**：`submit_request()` 在状态迁移前先读出票据，校验
+「存在 → `state == pending` → 未过期」，过期时顺手 `expire_stale()` 落库，
+再抛 `BindingError("二维码已过期，请在电脑上重新生成。")`。
+
+**修复后**：
+
+```
+python -m tests.test_qr_binding
+结果：71/71 通过，0 失败
+```
 
 ---
 
@@ -120,59 +171,57 @@ Supabase Dashboard → SQL Editor → 粘贴整段 → Run（幂等）。
 
 ```
 python -m tests.test_qr_token_offline
-结果：39/39 通过，0 失败
+结果：56/56 通过，0 失败
 ```
 
-覆盖：票据/claim 格式与熵、链接不含敏感数据、localhost 不可达判断、
-参数解析容错、剩余时间与 mm:ss、二维码降级。
+覆盖：票据/claim 格式与熵、链接不含敏感数据、**应用地址自动推断（含 localhost→局域网 IP）**、
+localhost 不可达判断、参数解析容错、剩余时间与 mm:ss、二维码降级。
 
-### 5.2 真实数据库验收（**未运行**）
+### 5.2 真实数据库验收（已通过）
 
 ```
 python -m tests.test_qr_binding
-[缺少数据库迁移] device_bind_tickets 不可用（PGRST205）
-请到 Supabase → SQL Editor 执行：database/migrations/0005_device_qr_binding.sql
-退出码：2
+结果：71/71 通过，0 失败
 ```
+
+覆盖：票据哈希存储、链接不含 Owner Key/Device Token、
+未批准不能领取、错误 claim 被拒、批准后领取独立 Token、
+同票不可重复绑定、撤销生效、撤销作废票据、过期/取消/拒绝均不可用、
+跨 Owner 拒绝、刷新不误绑。
 
 ### 5.3 回归测试（真实运行）
 
 | 命令 | 结果 |
 |---|---|
+| `test_qr_token_offline` | 56/56 通过 |
 | `test_device_binding` | 34/34 通过 |
-| `test_device_revocation` | 33/33 通过（撤销时作废票据的新逻辑未影响原行为） |
+| `test_device_revocation` | 33/33 通过 |
 | `test_data_isolation` | 30/30 通过 |
-| `test_owner` | 16/17，1 跳过 |
 | `test_app_smoke` | 7/7 通过 |
-| `test_storage_quota_unit` | 53/53 通过 |
+| `test_storage_quota` | 51/51 通过 |
 | `test_exam_snapshot` | 93/93 通过 |
+| `test_review_flow` | 46/46 通过 |
+| `test_flow_recovery` | 33/33 通过 |
+| `test_ui_services` | 52/52 通过 |
 
 ---
 
 ## 6. 尚未解决的问题
 
-1. **真实 DB 验收未执行**：需要先执行 `0005_device_qr_binding.sql`，
-   然后运行 `python -m tests.test_qr_binding`。
-2. **`qrcode` 未能在当前本机安装**：沙箱禁止 pip 写外部临时目录（`Permission denied`）。
+1. **`qrcode` 未能在当前本机安装**：沙箱禁止 pip 写外部临时目录（`Permission denied`）。
    代码已做降级（页面直接显示可复制链接），**功能不受影响**；
    在 Streamlit Cloud 上 `requirements.txt` 会正常安装，届时自动出图。
    本地如需出图：在普通终端执行 `pip install "qrcode[pil]"`。
-3. **`APP_BASE_URL` 未配置**：当前为相对路径，页面会提示“手机打不开”。
-   部署到 Cloud 后设为正式域名即可；本地手机测试填局域网 IP。
-4. **轮询依赖 `st.fragment(run_every=...)`**：Streamlit < 1.37 时无自动刷新，
+2. **轮询依赖 `st.fragment(run_every=...)`**：Streamlit < 1.37 时无自动刷新，
    用户需要手动刷新页面（功能仍完整，只是不够顺滑）。
-5. 未做端到端浏览器自动化（双设备真实扫码），本阶段以服务层测试 + 单页渲染验证。
+3. **双设备真实扫码未做浏览器端到端自动化**，本轮以服务层测试 + 渲染验证覆盖。
+4. **`test_database` 的既有失败**（`update_session 重复实参`）仍未修，与本次无关。
 
 ---
 
-## 7. 验收命令（待你执行）
-
-```sql
--- Supabase → SQL Editor，整段执行
--- 内容见 database/migrations/0005_device_qr_binding.sql
-```
+## 7. 验收命令（已全部通过）
 
 ```bash
-python -m tests.test_qr_binding        # 期望 0 失败（退出码 0）
-python -m tests.test_qr_token_offline  # 39/39
+python -m tests.test_qr_binding        # 71/71 通过（真实 DB）
+python -m tests.test_qr_token_offline  # 56/56 通过（离线）
 ```

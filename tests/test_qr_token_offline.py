@@ -120,6 +120,77 @@ def main() -> int:
     h.assert_that("None 返回 None", lambda: _eq(binding.extract_ticket(None), None))
 
     # ==================================================================
+    h.section("[A3b] 应用地址自动推断（无需 APP_BASE_URL）")
+    h.assert_that("localhost 判定为本机", lambda: _eq(binding.is_local_host("localhost"), True))
+    h.assert_that("127.0.0.1 判定为本机", lambda: _eq(binding.is_local_host("127.0.0.1"), True))
+    h.assert_that("0.0.0.0 判定为本机", lambda: _eq(binding.is_local_host("0.0.0.0"), True))
+    h.assert_that("局域网 IP 不判定为本机", lambda: _eq(binding.is_local_host("192.168.1.5"), False))
+    h.assert_that(
+        "公网域名不判定为本机",
+        lambda: _eq(binding.is_local_host("my-app.streamlit.app"), False),
+    )
+    h.assert_that(
+        "私有地址识别",
+        lambda: _eq(
+            (
+                binding.is_private_host("10.1.2.3"),
+                binding.is_private_host("192.168.0.2"),
+                binding.is_private_host("172.20.1.1"),
+                binding.is_private_host("8.8.8.8"),
+            ),
+            (True, True, True, False),
+        ),
+    )
+    h.assert_that(
+        "非 Streamlit 环境取不到浏览器地址",
+        lambda: _eq(binding.browser_base_url(), None),
+    )
+
+    explicit_base, explicit_source = binding.resolve_base_url("https://a.streamlit.app/")
+    h.assert_that("显式地址优先", lambda: _eq(explicit_base, "https://a.streamlit.app"))
+    h.assert_that("显式来源标记", lambda: _eq(explicit_source, "explicit"))
+    h.assert_that(
+        "结尾斜杠不会产生双斜杠",
+        lambda: _eq(
+            binding.build_bind_url(ticket, resolved=("https://a.streamlit.app/", "explicit")),
+            f"https://a.streamlit.app?{binding.QUERY_PARAM}={ticket}",
+        ),
+    )
+
+    _detected_base, detected_source = binding.resolve_base_url()
+    h.assert_that(
+        "无配置且无浏览器信息时来源属于已知值",
+        lambda: _eq(detected_source in {"none", "loopback-only", "detected", "detected-lan"}, True),
+    )
+    h.assert_that(
+        "确实无法确定地址时退回相对路径",
+        lambda: _eq(
+            binding.build_bind_url(ticket, resolved=(None, "none")),
+            f"?{binding.QUERY_PARAM}={ticket}",
+        ),
+    )
+
+    # 模拟不同浏览器地址（st.context.url），验证“无需配置 APP_BASE_URL”
+    import streamlit as st
+
+    cases = {
+        "https://my-app.streamlit.app/": ("https://my-app.streamlit.app", "detected"),
+        "https://my-app.streamlit.app": ("https://my-app.streamlit.app", "detected"),
+        "http://192.168.1.5:8501/": ("http://192.168.1.5:8501", "detected"),
+    }
+    for browser_url, expected in cases.items():
+        h.assert_that(
+            f"浏览器地址 {browser_url} 自动成为扫码地址",
+            lambda u=browser_url, e=expected: _eq(_resolve_with_url(binding, st, u), e),
+        )
+
+    for loopback in ("http://localhost:8501/", "http://127.0.0.1:8501/"):
+        h.assert_that(
+            f"{loopback} 会自动替换为局域网 IP",
+            lambda u=loopback: _loopback_replaced(binding, st, u),
+        )
+
+    # ==================================================================
     h.section("[A4] 剩余时间与格式化")
     now = datetime(2026, 12, 14, 3, 0, 0, tzinfo=timezone.utc)
     h.assert_that(
@@ -168,6 +239,44 @@ def main() -> int:
 
 def _eq(actual, expected) -> None:
     assert actual == expected, f"期望 {expected!r}，实际 {actual!r}"
+
+
+class _FakeBrowserContext:
+    """模拟 st.context，只提供 url 字段（真实浏览器会带这个值）。"""
+
+    def __init__(self, url: str | None) -> None:
+        self.url = url
+
+
+def _with_browser_url(st_module, url: str | None):
+    """临时替换 st.context，返回还原函数。"""
+    original = st_module.context
+    st_module.context = _FakeBrowserContext(url)
+
+    def restore() -> None:
+        st_module.context = original
+
+    return restore
+
+
+def _resolve_with_url(binding_module, st_module, url: str):
+    restore = _with_browser_url(st_module, url)
+    try:
+        return binding_module.resolve_base_url()
+    finally:
+        restore()
+
+
+def _loopback_replaced(binding_module, st_module, url: str) -> None:
+    base, source = _resolve_with_url(binding_module, st_module, url)
+    if source == "loopback-only":
+        # 探测不到局域网 IP 时，宁可返回 none 也不给出手机打不开的地址
+        assert base is None, f"loopback-only 时不应返回地址，实际 {base!r}"
+        return
+    assert source == "detected-lan", f"期望 detected-lan，实际 {source}"
+    assert base is not None and "localhost" not in base and "127.0.0.1" not in base, base
+    port = url.rsplit(":", 1)[-1].strip("/")
+    assert base.endswith(f":{port}"), f"端口应保留：{base}"
 
 
 if __name__ == "__main__":
