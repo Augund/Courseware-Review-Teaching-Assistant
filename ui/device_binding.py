@@ -42,6 +42,10 @@ def render_binding_gate() -> OwnerContext | None:
     if _render_scan_entry():
         return None
 
+    # Cookie 写入后回读验证：若浏览器（如 Cloud 的第三方上下文）拦截了 Cookie，
+    # 立刻自动降级为 URL 凭证模式，用户无需再手动点“改用链接模式”。
+    _auto_downgrade_if_cookie_blocked()
+
     error = device_auth.pop_auth_error()
     if error:
         st.warning(error)
@@ -54,6 +58,35 @@ def render_binding_gate() -> OwnerContext | None:
 
     _render_pending_token_fallback()
     return None
+
+
+def _auto_downgrade_if_cookie_blocked() -> None:
+    """Cookie 没写进去时自动切到 URL 凭证，避免卡在绑定页。"""
+    token = st.session_state.get(PENDING_TOKEN_KEY)
+    if not token:
+        return
+    try:
+        verified = cookie_manager.cookie_is_verified()
+    except Exception:  # noqa: BLE001
+        verified = None
+
+    if verified is False:
+        logger.info("Cookie 写入未生效，自动降级为 URL 凭证模式")
+        retry = st.session_state.pop("_retry_cookie", False)
+        if retry:
+            # 用户手动点过“重新尝试 Cookie”仍被拦截：明确告知原因，不再静默重跑
+            st.session_state["_cookie_blocked_notice"] = "retry"
+        else:
+            st.session_state["_cookie_blocked_notice"] = "auto"
+        cookie_manager.persist_token(token, mode=cookie_manager.MODE_BOTH)
+        try:
+            st.rerun()
+        except Exception:  # noqa: BLE001
+            pass
+    elif verified is True:
+        # Cookie 已确认生效：清掉暂存的明文 Token（安全）
+        st.session_state.pop(PENDING_TOKEN_KEY, None)
+        st.session_state.pop("_cookie_blocked_notice", None)
 
 
 def _render_scan_entry() -> bool:
@@ -189,10 +222,18 @@ def _render_bind_form() -> None:
 
     # 只在服务端 session_state 暂存，用于 Cookie 失败时的兜底
     st.session_state[PENDING_TOKEN_KEY] = result.device_token
-    mode = cookie_manager.persist_token(result.device_token)
+    # 关键：Streamlit Cloud 的应用常被嵌在跨站 iframe 里，Chrome 会拦截
+    # 第三方 Cookie，`document.cookie` 写入会静默失败。为了不让用户卡在绑定页，
+    # 绑定成功后先同时写入 Cookie 与 URL 参数（链接模式），保证这一次跳转就能进入应用；
+    # 下次请求若发现 Cookie 确实生效，会自动清掉地址栏里的 Token。
+    mode = cookie_manager.persist_token(result.device_token, mode=cookie_manager.MODE_BOTH)
     st.session_state.pop(NEW_OWNER_KEY, None)
 
-    st.success(f"绑定成功：{result.device_name}（凭证方式：{mode}）")
+    # 这个 rerun 内界面不会再展示这里的结果（马上 rerun 进应用），
+    # 真正的“Cookie 是否被接受”会在下一次请求中由 cookie_is_verified() 判断。
+    st.success(f"绑定成功：{result.device_name}")
+    if mode == cookie_manager.MODE_BOTH:
+        st.caption("如果浏览器不支持 Cookie，会自动使用地址栏里的链接凭证。")
     st.rerun()
 
 
@@ -205,17 +246,35 @@ def _render_pending_token_fallback() -> None:
         return
 
     st.divider()
-    st.warning(
-        "已绑定，但浏览器似乎没有接受 Cookie（隐私模式或 iframe 限制）。\n"
-        "可以改用「链接模式」：设备凭证会放在 URL 参数里，刷新仍有效，"
-        "但会出现在浏览器历史中，安全性低于 Cookie。"
-    )
+    notice = st.session_state.pop("_cookie_blocked_notice", None)
+    if notice == "retry":
+        st.warning(
+            "⚠️ 重新尝试后浏览器仍然拒绝了 Cookie。这通常是因为 Streamlit Cloud 的页面"
+            "运行在跨站 iframe 中，Chrome 拦截了第三方 Cookie 与存储。\n\n"
+            "已在当前地址栏放入凭证（链接模式），刷新仍有效；"
+            "不要再点「重新尝试 Cookie」，直接进入应用即可。"
+        )
+    elif notice:
+        st.warning(
+            "⚠️ 浏览器没有保存本次登录 Cookie（常见原因：Streamlit Cloud 的页面"
+            "运行在跨站 iframe 中，Chrome 会拦截第三方 Cookie）。\n\n"
+            "系统已自动改用链接模式，凭证就在当前地址栏里，刷新仍然有效。"
+            "如果你复制了网址，请勿分享给他人。"
+        )
+    else:
+        st.warning(
+            "已绑定，但浏览器似乎没有接受 Cookie（隐私模式或 iframe 限制）。\n"
+            "可以改用「链接模式」：设备凭证会放在 URL 参数里，刷新仍有效，"
+            "但会出现在浏览器历史中，安全性低于 Cookie。"
+        )
     col1, col2 = st.columns(2)
     if col1.button("改用链接模式", use_container_width=True):
         cookie_manager.persist_token(token, mode=cookie_manager.MODE_BOTH)
         st.rerun()
     if col2.button("重新尝试 Cookie", use_container_width=True):
         cookie_manager.persist_token(token, mode=cookie_manager.MODE_COOKIE)
+        # 上一次“写入→回读”的结果会记在这里：若一直没有生效，明确告诉用户
+        st.session_state["_retry_cookie"] = True
         st.rerun()
 
 

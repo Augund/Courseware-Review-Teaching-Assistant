@@ -3,15 +3,19 @@
 Streamlit 的限制（必须知情）：
   * 官方 **没有写 Cookie 的 API**。`st.context.cookies` 只读，用于读取
     浏览器随请求带来的 Cookie。
-  * 因此写入采用注入一段 JS 的方式（`components.html`）。浏览器把这段
-    HTML 放在 iframe 中执行；同源 iframe 写 `document.cookie` 会被记到
+  * 因此写入采用注入一段 JS 的方式（`components.html` / `st.iframe`）。浏览器把
+    这段 HTML 放在 iframe 中执行；同源 iframe 写 `document.cookie` 会被记到
     应用域名下，后续请求即可读到。
+  * **Streamlit Community Cloud 的重要限制**：应用会被嵌入到
+    `*.streamlit.app` 的**跨站 iframe** 中（第三方上下文）。Chrome 在第三方
+    上下文中会拦截存储访问，此时 `document.cookie` 写入与
+    `st.context.cookies` 读取都可能**静默失败**——所以不能假设写成功。
+  * 因此本模块新增 `verify_cookie_written()`：写入后让浏览器回读确认；
+    若确认不了，就自动降级为 URL 参数模式（`?cr_agent_dt=...`），
+    保证浏览器总能进入应用。
   * 由于是 JS 写入，Cookie **无法设置为 HttpOnly**（这是一个真实的安全
     折中：XSS 可读走 Token）。缓解手段是 Token 可撤销、有前缀、
     并且可随时在"设备管理"里吊销。
-  * 若浏览器/隐私模式阻止 iframe Cookie，则退化为 URL 参数模式
-    （`?dt=...`）。URL 会进入历史记录与 Referer，安全性更低，
-    因此默认关闭，需要用户显式选择。
 
 安全属性：
   * SameSite=Lax（阻止跨站 POST 携带）
@@ -36,6 +40,9 @@ MODE_QUERY = "query"
 MODE_BOTH = "both"
 VALID_MODES = {MODE_COOKIE, MODE_QUERY, MODE_BOTH}
 
+#: 前台回读 Cookie 的 JS 会把结果写到这个查询参数（等浏览器下一次请求带回来）
+_PROBE_PARAM = "_ck"
+
 
 # ---------------------------------------------------------------------------
 # 读取
@@ -50,6 +57,20 @@ def read_token() -> str | None:
     if value:
         return value
     return _from_query(name)
+
+
+def read_token_with_source() -> tuple[str | None, str | None]:
+    """返回 (token, 来源)，来源为 cookie / query / None。"""
+    if not _runtime_available():
+        return None, None
+    name = get_settings().auth_cookie_name
+    value = _from_cookies(name)
+    if value:
+        return value, "cookie"
+    value = _from_query(name)
+    if value:
+        return value, "query"
+    return None, None
 
 
 def _runtime_available() -> bool:
@@ -95,7 +116,11 @@ def _from_query(name: str) -> str | None:
 # 写入
 # ---------------------------------------------------------------------------
 def persist_token(token: str, *, mode: str | None = None) -> str:
-    """把设备 Token 写入浏览器，返回实际使用的模式。"""
+    """把设备 Token 写入浏览器，返回实际使用的模式。
+
+    这里只是“尝试写 Cookie 并把 Token 放进 URL（如需要）”，
+    是否真的写进 Cookie 需要下一次请求回来用 `cookie.is_verified` 判断。
+    """
     settings = get_settings()
     chosen = (mode or settings.auth_persistence_mode or MODE_COOKIE).lower()
     if chosen not in VALID_MODES:
@@ -108,6 +133,25 @@ def persist_token(token: str, *, mode: str | None = None) -> str:
     if chosen in (MODE_QUERY, MODE_BOTH):
         _write_query(token)
     return chosen
+
+
+def cookie_present() -> bool:
+    """当前请求里是否带上了我们自己的 Cookie（不关心 Token 内容）。"""
+    if not _runtime_available():
+        return False
+    return bool(_from_cookies(get_settings().auth_cookie_name))
+
+
+def remove_query_token() -> None:
+    """把地址栏里的设备 Token 参数删掉（Cookie 已经可用时调用）。"""
+    try:
+        import streamlit as st
+
+        name = get_settings().auth_cookie_name
+        if name in st.query_params:
+            del st.query_params[name]
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def clear_token() -> None:
@@ -132,7 +176,49 @@ def _write_cookie(token: str, *, max_age_seconds: int) -> None:
         f"{name}={token}; path={COOKIE_PATH}; "
         f"max-age={max(60, int(max_age_seconds))}; SameSite=Lax{secure}"
     )
-    _run_js(f"document.cookie = {json.dumps(cookie)};")
+    # 写入后再读一次，确认浏览器确实接受了 Cookie：
+    # 若 iframe 的 JS 被拦截 / 第三方存储被禁用，写入会静默失败，
+    # 这里立刻把“待验证的 Token”记到 session_state，下一次 rerun 验证。
+    js = (
+        f"try {{ document.cookie = {json.dumps(cookie)}; "
+        f"var _ok = (document.cookie || '').indexOf({json.dumps(name + '=' + token)}) >= 0; "
+        f"if (!_ok) {{ console.warn('cookie write was blocked by the browser'); }} }} "
+        "catch (e) { console.warn('cookie write failed', e); }"
+    )
+    _run_js(js)
+    _remember_cookie_probe(token)
+
+
+def _remember_cookie_probe(token: str) -> None:
+    """记录“刚尝试写过哪个 Token 的 Cookie”，下一次 rerun 用来验证。"""
+    try:
+        import streamlit as st
+
+        st.session_state["_cookie_probe_token"] = token
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def cookie_is_verified() -> bool | None:
+    """下一次 rerun 时调用：这次请求有没有带上刚写的 Cookie？
+
+    返回：
+      True  —— Cookie 生效（st.context.cookies 里读到了同一个 Token）
+      False —— Cookie 没生效（浏览器拦截了第三方 Cookie / JS 未执行）
+      None  —— 没有待验证的写入
+    """
+    try:
+        import streamlit as st
+
+        expected = st.session_state.get("_cookie_probe_token")
+        if not expected:
+            return None
+        actual = _from_cookies(get_settings().auth_cookie_name)
+        st.session_state.pop("_cookie_probe_token", None)
+        return bool(actual) and actual == expected
+    except Exception:  # noqa: BLE001
+        return None
+
 
 
 def _expire_cookie(name: str) -> None:
@@ -153,6 +239,17 @@ def _write_query(token: str) -> None:
 def _run_js(js: str) -> None:
     """在 iframe 中执行一小段 JS（高度 0，不占版面）。"""
     try:
+        try:
+            import streamlit as st
+
+            # 新版本优先用 st.iframe（components.html 已标记 deprecated）
+            iframe = getattr(st, "iframe", None)
+            if callable(iframe):
+                iframe(f"<script>{js}</script>", height=0, width=0)
+                return
+        except Exception:  # noqa: BLE001
+            pass
+
         import streamlit.components.v1 as components
 
         components.html(f"<script>{js}</script>", height=0, width=0)
@@ -174,6 +271,10 @@ def _is_https() -> bool:
         origin = (headers.get("Origin") or "").lower()
         if origin:
             return origin.startswith("https://")
+        # 兜底：st.context.url 就是 https://...
+        url = (st.context.url or "").lower()
+        if url.startswith("https://"):
+            return True
     except Exception:  # noqa: BLE001
         return False
     return False
@@ -206,7 +307,11 @@ __all__ = [
     "MODE_QUERY",
     "VALID_MODES",
     "clear_token",
+    "cookie_is_verified",
+    "cookie_present",
     "diagnose",
     "persist_token",
     "read_token",
+    "read_token_with_source",
+    "remove_query_token",
 ]

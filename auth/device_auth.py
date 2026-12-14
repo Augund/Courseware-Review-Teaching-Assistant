@@ -165,14 +165,20 @@ def get_current_owner() -> OwnerContext | None:
     注意：这个函数每次脚本运行都会被调用，所以不做跨用户缓存，
     避免流式应用里不同访客互相串号。
     """
-    token = cookie_manager.read_token()
+    token, source = cookie_manager.read_token_with_source()
     if not token:
         return None
     try:
-        return verify_device(token)
+        ctx = verify_device(token)
     except AuthError as exc:
         _remember_auth_error(str(exc))
         return None
+
+    # 如果这次是靠 URL 参数进来的，但 Cookie 其实已经写好（例如换过浏览器、
+    # 或用户把链接发给自己），把地址栏里的 Token 清掉，减少泄露面。
+    if source == "query" and cookie_manager.cookie_present():
+        cookie_manager.remove_query_token()
+    return ctx
 
 
 def require_owner() -> OwnerContext:

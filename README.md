@@ -300,7 +300,7 @@ python -m tests.test_app_smoke        # 第四阶段：AppTest 冒烟
 | 空间显示与实际不符 | 缓存 60 秒 | 刷新页面，或调小 `STORAGE_USAGE_CACHE_SECONDS` |
 | 表/桶不存在 | `schema.sql` 没跑 | 执行 `database/schema.sql` |
 | 上传成功但大纲生成失败 | LLM 未配置或代理不支持 | 检查 `OPENAI_*`；看日志里的模型报错 |
-| 刷新后掉登录 | 浏览器拒 Cookie | 绑定页点「改用链接模式」，或设 `AUTH_PERSISTENCE_MODE="both"` |
+| 刷新后掉登录 / 每次都要点「改用链接模式」 | Chrome 拦截了第三方 Cookie（Streamlit Cloud 页面运行在跨站 iframe 中） | **已自动处理**：绑定成功后同时写入 Cookie 与地址栏凭证，Cookie 不可用时自动走链接模式。若无 URL 凭证，重新输入 Owner Key 绑定即可；也可设 `AUTH_PERSISTENCE_MODE="both"` |
 | 「设备已被撤销」 | 在别的设备上撤销了 | 用 Owner Key 重新绑定 |
 | 批改显示 0 分且提示人工复核 | 模型输出非法 JSON | 重试；或降温度 |
 | `PermissionError: ...\CrewAI` | 只读 HOME | 设 `CREWAI_DATA_DIR=./.crewai-data` |
