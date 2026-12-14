@@ -10,7 +10,7 @@
 - **项目容量管理**：单桶 `study-materials`，总容量 1 GB、单文件 50 MB；上传前检查、并发预留、删除即时回收，侧边栏显示已用 / 剩余
 - **多设备统一身份**：Owner ID + Owner Key + 独立设备 Token（Cookie 持久化，可随时撤销）
 - **扫码绑定新设备**：电脑生成一次性二维码，手机扫码提交申请，**电脑批准**后手机获得独立 Device Token
-- **三个 CrewAI Agent**：Outline Teacher（大纲）、Examiner（出题）、Grading Teacher（批改）
+- **四个 CrewAI Agent**：Outline Teacher（大纲）、Examiner（出题）、Grading Teacher（批改）Course Tutor（答疑）
 - **CrewAI Flow**：6 阶段状态机，状态落 Supabase，刷新/重启不丢进度
 - **公开卷 / 内部卷分离**：标准答案与评分规则永不进入前端数据结构
 - **百分制**：实际得分 / 原始总分 × 100，分数由代码重算，不采信模型
