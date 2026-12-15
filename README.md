@@ -6,7 +6,7 @@ A personal study assistant deployed on **Streamlit Community Cloud**: upload cou
 
 ## 1. Capability overview
 
-<<<<<<< HEAD
+
 - **Courseware upload**: PDF / DOCX / PPTX / TXT / MD, stored in a private Supabase bucket, never on the local Streamlit disk
 - **Project capacity management**: a single bucket `study-materials`, total capacity 1 GB, per-file limit 50 MB; checked before upload, concurrently reserved, reclaimed immediately on delete; the sidebar shows used / remaining
 - **Unified identity across devices**: Owner ID + Owner Key + independent Device Token (persisted in a Cookie, revocable at any time)
