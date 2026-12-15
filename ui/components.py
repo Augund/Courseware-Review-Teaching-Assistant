@@ -28,7 +28,7 @@ STAGE_LABELS: dict[str, str] = {
 }
 
 STAGE_HINTS: dict[str, str] = {
-    ReviewStage.IDLE.value: "Upload a courseware file (PDF / DOCX / PPTX / TXT / MD) to get started.",
+    ReviewStage.IDLE.value: "Upload a courseware file (PDF / DOCX / PPTX / TXT / MD), then click '▶️ Start' to begin.",
     ReviewStage.AWAITING_OUTLINE_CONFIRM.value: "Review the outline; confirm it to start the quiz.",
     ReviewStage.AWAITING_ANSWERS.value: "Submit once you have answered all questions; grading starts right away.",
     ReviewStage.COMPLETED.value: "You can generate a new quiz, or practice only your mistakes.",

@@ -58,16 +58,20 @@ def render_chat_page(ctx: OwnerContext) -> None:
         return
 
     _render_header(session)
-    _render_uploader(ctx, session_id)
 
     review = _load_review(ctx, session_id)
     messages = _load_messages(ctx, session_id)
     _render_messages(messages)
 
-    if review is None:
-        _render_no_review_hint()
-    else:
-        _render_stage(ctx, session_id, review)
+    if not _render_stage(ctx, session_id, review):
+        # The stage panel handled this run's action: stop here so the controls below do not
+        # render stale state; the action itself triggers a rerun once the flow has advanced.
+        return
+
+    # The uploader sits below the stage panel: when a file is picked, the handler saves it
+    # and reruns immediately, so the "pending courseware + Start button" shows up in the
+    # stage panel without any stale controls being rendered in between.
+    _render_uploader(ctx, session_id)
 
     _render_input(ctx, session_id, review, messages)
 
@@ -91,6 +95,8 @@ def _render_uploader(ctx: OwnerContext, session_id: str) -> None:
         st.caption("Files are uploaded to private Supabase storage and are not saved on the local Streamlit disk.")
         if uploaded is not None:
             _render_pending_file_info(uploaded)
+            # Only save the file here. Generating the outline / quiz is started by the
+            # user from the Start button in the chat area ("上传课件后手动开始").
             _handle_upload(ctx, session_id, uploaded)
 
 
@@ -122,7 +128,7 @@ def _render_pending_file_info(uploaded) -> None:
 # ---------------------------------------------------------------------------
 def _render_messages(messages: list[dict]) -> None:
     if not messages:
-        st.info("No messages yet. Upload a courseware file, or ask a question below.")
+        st.info("No messages yet. Upload a courseware file, then click '▶️ Start', or ask a question below.")
         return
 
     for message in messages:
@@ -150,7 +156,20 @@ def _render_message_badge(message: dict) -> None:
 # ---------------------------------------------------------------------------
 # Stage panel
 # ---------------------------------------------------------------------------
-def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
+def _render_stage(
+    ctx: OwnerContext,
+    session_id: str,
+    review: ReviewFlowState | None,
+) -> bool:
+    """Render the stage panel.
+
+    Returns False when this run handled an explicit user action (start / quiz / grade / retake)
+    and the caller must not render anything below it; True otherwise.
+    """
+    if review is None:
+        _render_no_review_hint()
+        return True
+
     stage = review.current_stage
     review_id = review.review_id or ""
 
@@ -159,12 +178,22 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
     # The history-quiz entry is at the top: retakes create new records, so old papers must be reopenable
     _render_attempt_picker(ctx, session_id, review)
 
+    if stage in (ReviewStage.IDLE, ReviewStage.OUTLINE, ReviewStage.EXAM):
+        # The coarse stages are only passed through transiently or while a step failed /
+        # the key was missing. They are not "processing": show an explicit way to continue.
+        return _render_start_controls(ctx, session_id, review)
+
     if stage is ReviewStage.AWAITING_OUTLINE_CONFIRM and review.course_outline is not None:
         action = render_outline(review.course_outline, review_id=review_id)
         if action == "start_quiz":
             _do_start_quiz(ctx, session_id, review)
-        elif action == "ask":
+            return False
+        if action == "ask":
             st.info("You can keep asking questions in the input below, and click 'Start quiz' anytime.")
+
+    elif stage is ReviewStage.AWAITING_OUTLINE_CONFIRM:
+        # Marked "awaiting outline" but the outline snapshot is missing: let the user (re)generate it.
+        return _render_start_controls(ctx, session_id, review)
 
     elif stage is ReviewStage.AWAITING_ANSWERS and review.public_exam is not None:
         answers = render_quiz(
@@ -174,11 +203,53 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
         )
         if answers is not None:
             _submit_and_grade(ctx, session_id, review, answers)
+            return False
+
+    elif stage is ReviewStage.AWAITING_ANSWERS:
+        # Answers already exist for an exam whose snapshot is missing: offer grading instead of hanging.
+        st.warning("The quiz questions could not be loaded for this record.")
+        if _has_submitted_answers(review):
+            col1, col2 = st.columns(2)
+            if col1.button("📊 Grade submitted answers", key=f"grade_pending_{review_id}", type="primary", use_container_width=True):
+                _do_grade_and_recommend(ctx, session_id, review)
+                return False
+            if col2.button("🔁 Generate a new quiz", key=f"new_quiz_{review_id}", use_container_width=True):
+                _do_retake(ctx, session_id, review, weak=False)
+                return False
+        else:
+            if st.button("🔁 Generate a new quiz", key=f"new_quiz_{review_id}", type="primary", use_container_width=True):
+                _do_retake(ctx, session_id, review, weak=False)
+                return False
 
     elif stage is ReviewStage.GRADING:
-        _render_grading_or_failed(ctx, review)
+        can_grade = _has_submitted_answers(review)
+        if can_grade:
+            _render_grading_or_failed(ctx, review)
+            # Not "waiting" for anything: the grade step only runs when triggered from here.
+            if st.button("📊 Finish grading answers", key=f"grade_continue_{review_id}", type="primary", use_container_width=True):
+                _do_grade_and_recommend(ctx, session_id, review)
+                return False
+        else:
+            st.info("No answers have been submitted for this quiz yet.")
+            if st.button("🔁 Generate a new quiz", key=f"new_quiz_{review_id}", type="primary", use_container_width=True):
+                _do_retake(ctx, session_id, review, weak=False)
+                return False
 
-    elif stage in (ReviewStage.RECOMMENDATION, ReviewStage.COMPLETED):
+    elif stage is ReviewStage.RECOMMENDATION:
+        if review.public_exam is not None:
+            render_report(
+                to_public_report(review),
+                review_id=review_id,
+                answers=review.user_answers,
+                read_only_reason="Results shown; study recommendations have not been generated yet.",
+            )
+        elif review.grading_results is not None:
+            render_report(review.grading_results, review_id=review_id)
+        if st.button("📚 Finish results", key=f"finish_results_{review_id}", type="primary", use_container_width=True):
+            _do_recommend(ctx, session_id, review)
+            return False
+
+    elif stage is ReviewStage.COMPLETED:
         if review.public_exam is not None:
             action = render_report(
                 to_public_report(review),
@@ -187,11 +258,18 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
             )
             if action == "retake":
                 _do_retake(ctx, session_id, review, weak=False)
-            elif action == "retake_weak":
+                return False
+            if action == "retake_weak":
                 _do_retake(ctx, session_id, review, weak=True)
+                return False
         elif review.grading_results is not None:
             # Fallback: still show the score when a legacy record lacks the public exam snapshot
             render_report(review.grading_results, review_id=review_id)
+        else:
+            st.warning("This review record has no quiz data.")
+            if st.button("🔁 Generate a new quiz", key=f"new_quiz_{review_id}", type="primary", use_container_width=True):
+                _do_retake(ctx, session_id, review, weak=False)
+                return False
 
     elif stage is ReviewStage.FAILED:
         st.error(review.error or "The flow was interrupted. Please upload the courseware again or create a new session.")
@@ -205,7 +283,102 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
                 )
 
     else:
-        st.info(STAGE_HINTS.get(stage.value, "Processing, please wait…"))
+        st.info(STAGE_HINTS.get(stage.value, "Upload a courseware file to get started."))
+
+    return True
+
+
+def _has_submitted_answers(review: ReviewFlowState) -> bool:
+    return bool(review.user_answers) and (review.public_exam is not None or review.internal_exam_data is not None)
+
+
+def _llm_ready() -> bool:
+    return bool(get_llm_config().is_ready)
+
+
+def _render_llm_setup_prompt(label: str) -> None:
+    """Shown when a model step is requested but no API key / model is configured.
+
+    No state is changed here: once the key is configured, the same button can simply be clicked again.
+    """
+    st.error(
+        f"{label} needs a model, but no model is configured yet. "
+        "Please set OPENAI_API_KEY / OPENAI_MODEL (OPENAI_BASE_URL optional) in Streamlit Secrets, "
+        "then click the button again."
+    )
+    st.info("Your courseware and progress are saved — nothing was lost.")
+
+
+def _render_start_controls(
+    ctx: OwnerContext,
+    session_id: str,
+    review: ReviewFlowState,
+) -> bool:
+    """Manual trigger for the pending part of the flow (idle / outline / exam stages).
+
+    The upload only saves the courseware; the outline and the quiz are generated only after
+    the user clicks the Start button. With the default settings the quiz has 5 questions.
+    Returns False when the button was clicked (the action is being executed).
+    """
+    review_id = review.review_id or ""
+    stage = review.current_stage
+
+    if stage is ReviewStage.EXAM and review.course_outline is not None:
+        count = review.exam_settings.question_count
+        st.info(
+            f"The outline is confirmed, but the quiz has not been generated yet. "
+            f"Click the button to generate {count} questions."
+        )
+        ready = _llm_ready()
+        clicked = st.button(
+            f"▶️ Start: generate quiz ({count} questions)",
+            key=f"start_flow_{review_id}",
+            type="primary",
+            use_container_width=True,
+            disabled=not ready,
+        )
+        if not ready:
+            _render_llm_setup_prompt("Generating the quiz")
+            return True
+        if clicked:
+            _do_start_flow(ctx, session_id, review)
+            return False
+        return True
+
+    if stage in (ReviewStage.IDLE, ReviewStage.OUTLINE) and review.course_outline is None:
+        if review.file_id:
+            filename = review.source_filename or "the uploaded courseware"
+            st.info(
+                f"📎 {filename} is saved. Click the button to start: the outline will be generated first, "
+                f"then the quiz ({review.exam_settings.question_count} questions)."
+            )
+        elif stage is ReviewStage.OUTLINE:
+            st.info("The courseware text has not been extracted yet. Click the button to retry.")
+        else:
+            st.info("Upload a courseware file, then click the button below to start.")
+
+        ready = _llm_ready()
+        clicked = st.button(
+            "▶️ Start: generate outline & quiz",
+            key=f"start_flow_{review_id}",
+            type="primary",
+            use_container_width=True,
+            disabled=not ready,
+        )
+        if not ready:
+            _render_llm_setup_prompt("Generating the outline")
+            return True
+        if clicked:
+            _do_start_flow(ctx, session_id, review)
+            return False
+        return True
+
+    # Awaiting outline confirmation without a usable snapshot: the outline text is gone.
+    st.warning("The saved outline could not be loaded for this record.")
+    if st.button("🔁 Regenerate outline & quiz", key=f"start_flow_{review_id}", type="primary", use_container_width=True):
+        _do_start_flow(ctx, session_id, review)
+        return False
+    return True
 
 
 def _render_grading_or_failed(ctx: OwnerContext, review: ReviewFlowState) -> None:
@@ -213,7 +386,7 @@ def _render_grading_or_failed(ctx: OwnerContext, review: ReviewFlowState) -> Non
 
     This is the key branch for "questions should not disappear as the stage changes"; a grading failure never loses questions.
     """
-    st.info(STAGE_HINTS.get(ReviewStage.GRADING.value, "Answers submitted, grading…"))
+    st.info("Answers submitted — the questions are shown below; grading continues from the button below.")
     if review.public_exam is None:
         _render_submitted_answers(review.user_answers)
         return
@@ -299,15 +472,27 @@ def _render_attempt_picker(
 def _render_no_review_hint() -> None:
     st.markdown(
         "#### Get started\n"
-        "1. Choose a file in 'Upload courseware'\n"
-        "2. The AI will organize an outline first; confirm it to start the quiz\n"
+        "1. Choose a file in 'Upload courseware' — the file is saved, nothing is generated yet\n"
+        "2. Click '▶️ Start' in this chat to generate the outline and the quiz\n"
         "3. Submit your answers to see grading and weak knowledge points"
     )
 
 
 # ---------------------------------------------------------------------------
-# Upload
+# Upload (save only — starting the flow is a separate manual step)
 # ---------------------------------------------------------------------------
+def _pending_draft(ctx: OwnerContext, session_id: str) -> ReviewFlowState | None:
+    """The session's latest review, if it has NOT generated an outline yet.
+
+    This is where a freshly uploaded courseware waits for the user to click Start
+    (persisted in Supabase, so a refresh or another device sees it too).
+    """
+    review = _load_review(ctx, session_id)
+    if review is None or review.course_outline is not None:
+        return None
+    return review
+
+
 def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
     signature = f"{uploaded.name}::{getattr(uploaded, 'size', 0)}"
     if st.session_state.get(_UPLOAD_SIG_KEY) == signature:
@@ -332,8 +517,11 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
             record = file_service.upload_courseware(ctx, session_id, uploaded.name, data)
             status.write(f"Saved: {record['original_filename']}")
 
-            state = service.start(ctx, session_id)
-            status.write("Review created for this session")
+            # A courseware uploaded before Start was clicked stays "pending": the user may
+            # upload a different file before starting, so reuse that draft instead of
+            # leaving an empty review record behind.
+            draft = _pending_draft(ctx, session_id)
+            state = draft or service.start(ctx, session_id)
 
             state = service.attach_file(ctx, state, record["id"])
             status.write(f"Text extracted: {len(state.extracted_text)} characters")
@@ -341,30 +529,20 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
             chat_service.try_add_message(
                 ctx, session_id, "user", f"📎 Uploaded courseware: {record['original_filename']}"
             )
-
-            if not get_llm_config().is_ready:
-                status.update(label="Courseware saved, but no model is configured", state="error")
-                st.error(
-                    "The courseware was saved, but no model is configured yet, so no outline can be generated. "
-                    "Please set OPENAI_API_KEY / OPENAI_MODEL in Secrets."
-                )
-                return
-
-            status.write("Generating outline…")
-            state = service.generate_outline(ctx, state)
-            status.update(label="Outline generated", state="complete")
-
-        if state.course_outline is not None:
             chat_service.try_add_message(
-                ctx, session_id, "assistant", outline_to_markdown(state.course_outline), "outline"
+                ctx,
+                session_id,
+                "assistant",
+                "Courseware saved. Click **▶️ Start** in the chat above to generate the outline and the quiz.",
+                "system_event",
             )
-        chat_service.try_add_message(
-            ctx, session_id, "assistant", "The outline is ready. Check whether it matches expectations; confirm and I will create the quiz."
-        )
+            status.update(label="Courseware saved — ready to start", state="complete")
+
+        # Rerun so the freshly saved courseware shows up as pending.
         st.rerun()
 
     except Exception as exc:  # noqa: BLE001
-        logger.exception("Courseware processing failed")
+        logger.exception("Courseware upload failed")
         message = str(exc)
         if "Not enough" in message or "exceeds" in message or "too large" in message:
             st.error(f"Courseware could not be saved: {message}")
@@ -375,7 +553,59 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
 # ---------------------------------------------------------------------------
 # Actions
 # ---------------------------------------------------------------------------
+def _do_start_flow(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
+    """Run the pending part of the flow: outline (if missing) → confirm → quiz.
+
+    Only called from the Start button. With the default settings the quiz has 5 questions.
+    Any failure leaves the state in a stage that still shows the Start button, so the
+    user can simply click it again.
+    """
+    service = ReviewService()
+    stage = review.current_stage
+    try:
+        if stage is ReviewStage.EXAM and review.course_outline is not None:
+            with st.status("Generating quiz…", expanded=False) as status:
+                state = service.generate_exam(ctx, review)
+                status.update(label="Quiz generated", state="complete")
+        elif stage in (ReviewStage.IDLE, ReviewStage.OUTLINE) and review.course_outline is None:
+            target = review
+            if review.file_id and not review.extracted_text.strip():
+                # The courseware was attached but its text extraction failed last time: retry it first.
+                with st.status("Extracting courseware…", expanded=False) as status:
+                    target = service.attach_file(ctx, review, review.file_id)
+                    status.write(f"Text extracted: {len(target.extracted_text)} characters")
+                    status.update(label="Courseware extracted", state="complete")
+            with st.status("Generating outline…", expanded=False) as status:
+                state = service.generate_outline(ctx, target)
+                status.update(label="Outline generated", state="complete")
+            state = service.confirm_outline(ctx, state, confirmed=True)
+            with st.status("Generating quiz…", expanded=False) as status:
+                state = service.generate_exam(ctx, state)
+                status.update(label="Quiz generated", state="complete")
+        else:
+            st.warning("Nothing to start in the current stage; please refresh the page.")
+            return
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Starting the review flow failed")
+        st.error(f"Failed to start: {exc}")
+        return
+
+    if state.course_outline is not None and state.public_exam is not None:
+        chat_service.try_add_message(
+            ctx, session_id, "assistant", outline_to_markdown(state.course_outline), "outline"
+        )
+        chat_service.try_add_message(
+            ctx,
+            session_id,
+            "assistant",
+            f"Outline generated and quiz created with {len(state.exam_questions)} questions. Please answer them.",
+            "quiz",
+        )
+    st.rerun()
+
+
 def _do_start_quiz(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
+    """Confirm the outline and generate the quiz (quiz stays at the configured question count)."""
     service = ReviewService()
     try:
         with st.status("Generating quiz…", expanded=False) as status:
@@ -434,6 +664,51 @@ def _submit_and_grade(
         chat_service.try_add_message(
             ctx, session_id, "assistant", report_to_markdown(state.grading_results), "grading"
         )
+    st.rerun()
+
+
+def _do_grade_and_recommend(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
+    """Grade answers submitted earlier (e.g. grading failed or was interrupted) and finish."""
+    service = ReviewService()
+    try:
+        with st.status("Grading…", expanded=False) as status:
+            state = review
+            if state.current_stage is ReviewStage.AWAITING_ANSWERS:
+                state = service.submit_answers(ctx, state, state.user_answers)
+            state = service.grade(ctx, state)
+            status.write("Generating study recommendations")
+            if state.current_stage is ReviewStage.RECOMMENDATION:
+                state = service.recommend(ctx, state)
+            status.update(label="Grading complete", state="complete")
+    except StageError as exc:
+        st.warning(str(exc))
+        return
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Grading failed")
+        st.error(f"Grading failed: {exc}")
+        return
+
+    if state.grading_results is not None:
+        chat_service.try_add_message(
+            ctx, session_id, "assistant", report_to_markdown(state.grading_results), "grading"
+        )
+    st.rerun()
+
+
+def _do_recommend(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
+    """Generate the study recommendations for an already graded review."""
+    service = ReviewService()
+    try:
+        with st.status("Generating study recommendations…", expanded=False) as status:
+            service.recommend(ctx, review)
+            status.update(label="Grading complete", state="complete")
+    except StageError as exc:
+        st.warning(str(exc))
+        return
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Failed to generate recommendations")
+        st.error(f"Failed to generate recommendations: {exc}")
+        return
     st.rerun()
 
 

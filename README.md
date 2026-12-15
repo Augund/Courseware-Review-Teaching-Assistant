@@ -1,6 +1,8 @@
 # Personal AI Study Review Agent
 
-A personal study assistant deployed on **Streamlit Community Cloud**: upload courseware → AI organizes an outline → auto-generates quiz questions → you answer → grading and scores → weak points and study recommendations. All data lives in **Supabase** (PostgreSQL + private Storage); phone and desktop use the same URL and the same Owner, sharing chat history, courseware, and quiz results.
+A personal study assistant deployed on **Streamlit Community Cloud**: upload courseware → click **▶️ Start** in the chat → AI organizes an outline and generates quiz questions (default 5) → you answer → grading and scores → weak points and study recommendations. All data lives in **Supabase** (PostgreSQL + private Storage); phone and desktop use the same URL and the same Owner, sharing chat history, courseware, and quiz results.
+
+> Uploading a file only **saves** it. Nothing is generated automatically: the outline and quiz are created only after you click the **▶️ Start** button in the chat area. If no model key is configured, the page shows a setup prompt and the courseware stays saved; after setting `OPENAI_API_KEY` / `OPENAI_MODEL` in Secrets, click the same button to continue.
 
 ---
 
@@ -301,7 +303,9 @@ python -m tests.test_app_smoke        # Phase 4: AppTest smoke test
 | Upload says "not enough project storage space" | Used space near 1 GB | Delete unneeded courseware in the sidebar's "Uploaded courseware" |
 | Storage display disagrees with reality | 60-second cache | Refresh the page, or lower `STORAGE_USAGE_CACHE_SECONDS` |
 | Table/bucket does not exist | `schema.sql` not run | Run `database/schema.sql` |
-| Upload succeeds but outline generation fails | LLM not configured or proxy does not support it | Check `OPENAI_*`; look at the model error in the logs |
+| Upload succeeds but the ▶️ Start button is disabled | LLM not configured | Set `OPENAI_API_KEY` / `OPENAI_MODEL` in Secrets; the saved courseware stays pending and can be started afterwards |
+| Clicking ▶️ Start fails (outline / quiz) | Bad key, network, or proxy does not support the model | Check `OPENAI_*` and the logs; the stage stays on the Start button — fix and click again, nothing needs to be re-uploaded |
+| Page stuck on "Processing, please wait…" in an unfinished review | Legacy record stopped mid-stage | Not shown any more: every unfinished stage shows the action button that continues the flow (Start / Start quiz / Finish grading / Finish results) |
 | Logged out after refresh / always have to click "Use link mode" | Chrome blocked third-party Cookies (Streamlit Cloud pages run in a cross-site iframe) | **Handled automatically**: a successful bind writes both the Cookie and the address-bar credential; when the Cookie is unavailable it falls back to link mode. If the URL credential is lost, re-enter the Owner Key to bind; you can also set `AUTH_PERSISTENCE_MODE="both"` |
 | "Device has been revoked" | Revoked on another device | Re-bind with the Owner Key |
 | Grading shows 0 and asks for manual review | The model output invalid JSON | Retry; or lower the temperature |
