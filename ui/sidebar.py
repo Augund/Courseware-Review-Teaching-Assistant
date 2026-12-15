@@ -16,6 +16,8 @@ from ui.device_management import render_device_management
 
 _CONFIRM_DELETE_KEY = "_confirm_delete_session"
 _CONFIRM_DELETE_FILE_KEY = "_confirm_delete_file"
+_CONFIRM_DELETE_MANAGE_KEY = "_confirm_delete_manage_file"
+_UPLOAD_FLASH_KEY = "_sidebar_upload_flash"
 
 
 def render_sidebar(ctx: OwnerContext) -> str:
@@ -57,6 +59,9 @@ def render_sidebar(ctx: OwnerContext) -> str:
 
         st.divider()
         _render_courseware(ctx, current_id)
+
+        st.divider()
+        _render_manage_database_file(ctx)
 
         st.divider()
         with st.expander("🔐 Device management", expanded=False):
@@ -133,9 +138,7 @@ def _render_delete_control(ctx: OwnerContext, sessions: list[dict], current_id: 
 # Courseware + storage
 # ---------------------------------------------------------------------------
 def _render_courseware(ctx: OwnerContext, session_id: str) -> None:
-    st.markdown("### 📎 Uploaded courseware")
-    summary = _safe_summary(ctx)
-    _render_storage_panel(summary)
+    st.markdown("### 📎 This session uploaded courseware")
 
     try:
         files = file_service.list_courseware(ctx, session_id=session_id or None, limit=20)
@@ -149,6 +152,106 @@ def _render_courseware(ctx: OwnerContext, session_id: str) -> None:
 
     for row in files:
         _render_courseware_item(ctx, row)
+
+
+def _render_manage_database_file(ctx: OwnerContext) -> None:
+    """'Manage Database File': upload + delete any courseware of this Owner, and the storage quota.
+
+    Sidebar only: these actions never call an Agent. Capacity statistics (used / remaining /
+    1 GB total) live here now, next to the operations that change them.
+    """
+    with st.expander("📂 Manage Database File", expanded=False):
+        _render_upload_control(ctx)
+        st.divider()
+        _render_storage_panel(_safe_summary(ctx))
+        st.divider()
+        _render_manage_file_list(ctx)
+
+
+def _render_upload_control(ctx: OwnerContext) -> None:
+    """Upload a courseware file to the Owner's storage (50 MB per file, 1 GB project quota)."""
+    uploaded = st.file_uploader(
+        "Upload a courseware file",
+        type=["pdf", "docx", "pptx", "txt", "md"],
+        key="sidebar_uploader",
+    )
+    st.caption("Uploaded files are available in the chat card '📂 Use uploaded courseware'.")
+    if uploaded is None:
+        # The picker was cleared (or the page was refreshed): forget the dedup signature so
+        # the same file can be uploaded again.
+        st.session_state.pop("_last_upload_sig", None)
+        return
+
+    # Size / quota preflight before touching Storage; file_service repeats the same check.
+    try:
+        data = uploaded.getvalue()
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Failed to read the uploaded file: {exc}")
+        return
+    signature = f"{uploaded.name}::{len(data)}"
+    if st.session_state.get("_last_upload_sig") == signature:
+        return  # already handled in this session (Streamlit re-sends the file on every rerun)
+    preflight = file_service.check_upload_size(len(data))
+    if preflight:
+        st.error(preflight)
+        st.session_state["_last_upload_sig"] = signature
+        return
+
+    try:
+        record = file_service.upload_courseware(ctx, None, uploaded.name, data)
+    except Exception as exc:  # noqa: BLE001
+        message = str(exc)
+        if "Not enough" in message or "exceeds" in message or "too large" in message:
+            st.error(f"Courseware could not be saved: {message}")
+        else:
+            st.error(f"Upload failed: {message}")
+        return
+
+    # The file is now available in the "Use uploaded courseware" card; refresh the sidebar.
+    st.session_state["_last_upload_sig"] = signature
+    st.session_state[_UPLOAD_FLASH_KEY] = record["original_filename"]
+    st.rerun()
+
+
+def _render_manage_file_list(ctx: OwnerContext) -> None:
+    """Delete courseware of this Owner (Storage object first, then metadata — in file_service)."""
+    flash = st.session_state.pop(_UPLOAD_FLASH_KEY, None)
+    if flash:
+        st.success(f"Uploaded '{truncate(flash, 30)}'.")
+
+    try:
+        files = file_service.list_courseware(ctx, limit=50)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Failed to load courseware: {exc}")
+        return
+
+    if not files:
+        st.caption("No uploaded courseware yet.")
+        return
+
+    for row in files:
+        _render_manage_file_item(ctx, row)
+
+
+def _render_manage_file_item(ctx: OwnerContext, row: dict) -> None:
+    file_id = row["id"]
+    with st.container(border=True):
+        st.markdown(f"**{truncate(row['original_filename'], 30)}**")
+        st.caption(
+            f".{row.get('file_type')} · {_format_size(row.get('file_size'))} · {fmt_dt(row.get('created_at'))}"
+        )
+        if st.session_state.get(_CONFIRM_DELETE_MANAGE_KEY) == file_id:
+            st.warning("Deletion cannot be undone and frees up storage.")
+            col1, col2 = st.columns(2)
+            if col1.button("Confirm deletion", key=f"do_del_manage_file_{file_id}", type="primary"):
+                _delete_file(ctx, file_id, row.get("original_filename"))
+            if col2.button("Cancel", key=f"cancel_del_manage_file_{file_id}"):
+                st.session_state.pop(_CONFIRM_DELETE_MANAGE_KEY, None)
+                st.rerun()
+        else:
+            if st.button("🗑️ Delete", key=f"ask_del_manage_file_{file_id}"):
+                st.session_state[_CONFIRM_DELETE_MANAGE_KEY] = file_id
+                st.rerun()
 
 
 def _render_storage_panel(summary: dict | None) -> None:
@@ -212,10 +315,13 @@ def _delete_file(ctx: OwnerContext, file_id: str, filename: str | None) -> None:
         file_service.delete_courseware(ctx, file_id)
     except Exception as exc:  # noqa: BLE001 - state the failure clearly, never silently
         st.session_state.pop(_CONFIRM_DELETE_FILE_KEY, None)
+        st.session_state.pop(_CONFIRM_DELETE_MANAGE_KEY, None)
         st.error(f"Delete failed: {exc}")
         return
 
     st.session_state.pop(_CONFIRM_DELETE_FILE_KEY, None)
+    st.session_state.pop(_CONFIRM_DELETE_MANAGE_KEY, None)
+    _clear_upload_signature()
     st.success(f"Deleted '{truncate(filename or file_id, 24)}'; storage updated.")
     st.rerun()
 

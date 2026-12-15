@@ -11,8 +11,9 @@ A personal study assistant deployed on **Streamlit Community Cloud**: upload cou
 ## 1. Capability overview
 
 
-- **Courseware upload**: PDF / DOCX / PPTX / TXT / MD, stored in a private Supabase bucket, never on the local Streamlit disk
-- **Project capacity management**: a single bucket `study-materials`, total capacity 1 GB, per-file limit 50 MB; checked before upload, concurrently reserved, reclaimed immediately on delete; the sidebar shows used / remaining
+- **Courseware upload**: PDF / DOCX / PPTX / TXT / MD, stored in a private Supabase bucket, never on the local Streamlit disk — from the chat's `📤 Upload courseware` area (links the file to the current conversation) or from the sidebar's `📂 Manage Database File`
+- **Project capacity management**: a single bucket `study-materials`, total capacity 1 GB, per-file limit 50 MB; checked before upload, concurrently reserved, reclaimed immediately on delete; the sidebar's `📂 Manage Database File` block shows used / remaining (the storage panel was moved out of the courseware list into this block)
+- **Sidebar courseware areas**: `📎 This session uploaded courseware` lists the files of the current session (read-only list, same rendering as before); `📂 Manage Database File` (collapsible) provides upload, delete (with confirmation; Storage object first, then metadata, then the storage panel refreshes) for all files of the Owner, and the 💾 Storage capacity panel
 - **Unified identity across devices**: Owner ID + Owner Key + independent Device Token (persisted in a Cookie, revocable at any time)
 - **Scan-to-bind a new device**: the desktop generates a one-time QR code, the phone scans and submits a request, and after **desktop approval** the phone gets its own Device Token
 - **Three CrewAI Agents**: Outline Teacher (outline), Examiner (questions), Grading Teacher (grading)
@@ -302,7 +303,7 @@ python -m tests.test_app_smoke        # Phase 4: AppTest smoke test
 | Phone keeps saying "waiting for desktop approval" | Approval not clicked on the desktop | Click "Approve" in Device Management; regenerate the QR code if expired |
 | Phone says "request credential was lost" | Refresh/browser switch lost the claim secret | Cancel the binding on the desktop and scan again |
 | QR code image cannot be generated | `qrcode` not installed | `pip install "qrcode[pil]"`; binding by link also works without it |
-| Upload says "not enough project storage space" | Used space near 1 GB | Delete unneeded courseware in the sidebar's "Uploaded courseware" |
+| Upload says "not enough project storage space" | Used space near 1 GB | Delete unneeded courseware in the sidebar's "📂 Manage Database File" |
 | Storage display disagrees with reality | 60-second cache | Refresh the page, or lower `STORAGE_USAGE_CACHE_SECONDS` |
 | Table/bucket does not exist | `schema.sql` not run | Run `database/schema.sql` |
 | Upload succeeds but the ▶️ Start button is disabled | LLM not configured | Set `OPENAI_API_KEY` / `OPENAI_MODEL` in Secrets; the saved courseware stays pending and can be started afterwards |
