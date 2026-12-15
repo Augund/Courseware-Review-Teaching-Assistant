@@ -6,6 +6,7 @@ A personal study assistant deployed on **Streamlit Community Cloud**: upload cou
 
 ## 1. Capability overview
 
+<<<<<<< HEAD
 - **Courseware upload**: PDF / DOCX / PPTX / TXT / MD, stored in a private Supabase bucket, never on the local Streamlit disk
 - **Project capacity management**: a single bucket `study-materials`, total capacity 1 GB, per-file limit 50 MB; checked before upload, concurrently reserved, reclaimed immediately on delete; the sidebar shows used / remaining
 - **Unified identity across devices**: Owner ID + Owner Key + independent Device Token (persisted in a Cookie, revocable at any time)
@@ -17,6 +18,19 @@ A personal study assistant deployed on **Streamlit Community Cloud**: upload cou
 - **Original questions remain viewable**: the exam is persisted as an immutable snapshot on generation; after submitting, grading, refreshing, or reopening a past session you can still see each question's text, options, your answer, and its marks
 - **Retakes do not overwrite**: generating a new quiz / mistake practice creates a **new quiz record**; the old paper and score are kept and can be reviewed in "Quiz history"
 - **Mistake practice**: builds a sub-outline containing only the weak knowledge points, then generates questions from it
+=======
+- **课件上传**：PDF / DOCX / PPTX / TXT / MD，存 Supabase 私有桶，不落 Streamlit 本地磁盘
+- **项目容量管理**：单桶 `study-materials`，总容量 1 GB、单文件 50 MB；上传前检查、并发预留、删除即时回收，侧边栏显示已用 / 剩余
+- **多设备统一身份**：Owner ID + Owner Key + 独立设备 Token（Cookie 持久化，可随时撤销）
+- **扫码绑定新设备**：电脑生成一次性二维码，手机扫码提交申请，**电脑批准**后手机获得独立 Device Token
+- **四个 CrewAI Agent**：Outline Teacher（大纲）、Examiner（出题）、Grading Teacher（批改）Course Tutor（答疑）
+- **CrewAI Flow**：6 阶段状态机，状态落 Supabase，刷新/重启不丢进度
+- **公开卷 / 内部卷分离**：标准答案与评分规则永不进入前端数据结构
+- **百分制**：实际得分 / 原始总分 × 100，分数由代码重算，不采信模型
+- **原题可回看**：试卷生成即落库为不可变快照；提交、批改、刷新、重开历史会话后都能看到原题干、选项、你的答案与每题得分
+- **重练不覆盖**：重新出题/错题重练会**新建一条测验记录**，旧试卷与成绩保留，可在「测验记录」里回看
+- **错题重练**：按薄弱知识点生成只含该知识点的子大纲再出题
+>>>>>>> refs/remotes/origin/main
 
 ---
 
