@@ -1,11 +1,11 @@
-"""第一阶段 · Storage 验收测试。
+"""Phase 1 · Storage acceptance tests.
 
-运行：
+Run:
     python -m tests.test_storage
 
-覆盖：文件类型/大小校验、5 种格式上传、下载、存在性、元数据、
-     签名 URL、删除，以及 uploaded_files 元数据与 Storage 的一致性。
-测试对象全部放在随机 TEST_OWNER 目录下，结束时精确删除。
+Coverage: file type/size validation, upload of 5 formats, download, existence, metadata,
+     signed URL, deletion, and consistency between uploaded_files metadata and Storage.
+All test objects live under a random TEST_OWNER directory and are precisely deleted at the end.
 """
 
 from __future__ import annotations
@@ -33,19 +33,19 @@ from storage.file_storage import FileStorage, get_storage  # noqa: E402
 RESULTS: list[tuple[str, bool, str]] = []
 TEST_OWNER = f"test-owner-{uuid.uuid4().hex[:12]}"
 
-# 最小可用的假文件内容（只用于验证存储链路与魔数校验）
+# Minimal usable fake file contents (only to verify the storage pipeline and magic-number checks)
 SAMPLES: dict[str, bytes] = {
     "pdf": b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
     "docx": b"PK\x03\x04\x14\x00\x00\x00fake-docx-payload",
     "pptx": b"PK\x03\x04\x14\x00\x00\x00fake-pptx-payload",
-    "txt": "纯文本课件内容：第一章 操作系统概述".encode("utf-8"),
+    "txt": "Plain-text courseware content: Chapter 1 Operating Systems Overview".encode("utf-8"),
     "md": b"# Chapter 1\n\n- process\n- thread\n",
 }
 UPLOADED_PATHS: list[str] = []
 
 
 # ---------------------------------------------------------------------------
-# 测试小工具
+# Test helpers
 # ---------------------------------------------------------------------------
 def ok(name: str) -> None:
     RESULTS.append((name, True, ""))
@@ -71,12 +71,12 @@ def expect_raises(name: str, fn: Callable[[], Any], exc_type: type[BaseException
     try:
         fn()
     except exc_type as exc:
-        ok(f"{name}（抛出 {type(exc).__name__}）")
+        ok(f"{name} (raised {type(exc).__name__})")
         return True
     except Exception as exc:  # noqa: BLE001
-        fail(name, f"抛出了非预期异常 {type(exc).__name__}: {exc}")
+        fail(name, f"raised an unexpected exception {type(exc).__name__}: {exc}")
         return False
-    fail(name, "预期抛异常，但正常返回了")
+    fail(name, "expected an exception, but it returned normally")
     return False
 
 
@@ -86,7 +86,7 @@ def cleanup_db(owner_id: str) -> None:
         try:
             client.table(table).delete().eq("owner_id", owner_id).execute()
         except Exception as exc:  # noqa: BLE001
-            print(f"  [WARN] 清理 {table} 失败：{exc}")
+            print(f"  [WARN] failed to clean up {table}: {exc}")
 
 
 def cleanup_storage(storage: FileStorage) -> None:
@@ -94,83 +94,83 @@ def cleanup_storage(storage: FileStorage) -> None:
         try:
             storage.delete_file(path)
         except Exception as exc:  # noqa: BLE001
-            print(f"  [WARN] 清理对象 {path} 失败：{exc}")
+            print(f"  [WARN] failed to clean up object {path}: {exc}")
 
 
 # ---------------------------------------------------------------------------
-# 主流程
+# Main flow
 # ---------------------------------------------------------------------------
 def main() -> int:
     print("=" * 68)
-    print("第一阶段 · Storage 验收测试")
-    print(f"测试 Owner：{TEST_OWNER}")
+    print("Phase 1 · Storage acceptance tests")
+    print(f"Test Owner: {TEST_OWNER}")
     print("=" * 68)
 
-    # --- 0. 配置 ---------------------------------------------------------
-    print("\n[1/9] 配置与客户端")
+    # --- 0. Configuration ------------------------------------------------
+    print("\n[1/9] Configuration and client")
     settings = get_settings()
     try:
         settings.assert_ready()
-        ok("配置完整")
+        ok("Configuration is complete")
     except ConfigurationError as exc:
-        fail("配置完整", str(exc))
+        fail("Configuration is complete", str(exc))
         return _summary()
 
     if not settings.is_server_key:
-        print("  [WARN] 当前不是 service_role 密钥，上传大概率失败")
+        print("  [WARN] not using a service_role key; uploads will likely fail")
 
     try:
         storage = get_storage()
-        ok(f"Storage 客户端就绪（bucket={storage.bucket}）")
+        ok(f"Storage client ready (bucket={storage.bucket})")
     except Exception as exc:  # noqa: BLE001
-        fail("Storage 客户端就绪", str(exc))
+        fail("Storage client ready", str(exc))
         return _summary()
 
-    print(f"       桶大小上限：{storage.max_upload_bytes // (1024 * 1024)}MB")
-    print(f"       允许类型：{sorted(storage.allowed_extensions)}")
+    print(f"       Bucket size limit: {storage.max_upload_bytes // (1024 * 1024)}MB")
+    print(f"       Allowed types: {sorted(storage.allowed_extensions)}")
 
-    # --- 1. 准备 ---------------------------------------------------------
-    print("\n[2/9] 准备测试 owner 与会话")
-    if check("创建测试 owner", lambda: owners.ensure_owner(TEST_OWNER)) is None:
+    # --- 1. Setup --------------------------------------------------------
+    print("\n[2/9] Prepare test owner and session")
+    if check("Create test owner", lambda: owners.ensure_owner(TEST_OWNER)) is None:
         return _summary()
     session = check(
-        "创建测试会话",
-        lambda: chat.create_session(TEST_OWNER, title="[TEST] Storage 验收会话"),
+        "Create test session",
+        lambda: chat.create_session(TEST_OWNER, title="[TEST] Storage acceptance session"),
     )
     session_id = session["id"] if session else None
 
-    # --- 2. 校验规则 -----------------------------------------------------
-    print("\n[3/9] 文件校验（类型 / 大小 / 魔数）")
+    # --- 2. Validation rules ---------------------------------------------
+    print("\n[3/9] File validation (type / size / magic number)")
     tiny = FileStorage(max_upload_bytes=1024)
     expect_raises(
-        "拒绝不支持的扩展名 .exe",
+        "Rejects the unsupported extension .exe",
         lambda: tiny.validate_file("virus.exe", b"MZ\x90\x00"),
         ValidationError,
     )
     expect_raises(
-        "拒绝超过大小上限的文件",
+        "Rejects a file over the size limit",
         lambda: tiny.validate_file("big.pdf", b"%PDF-1.4" + b"x" * 4096),
         ValidationError,
     )
     expect_raises(
-        "拒绝伪造扩展名（.exe 改名 .pdf）",
+        "Rejects a forged extension (.exe renamed to .pdf)",
         lambda: tiny.validate_file("fake.pdf", b"MZ\x90\x00not-a-pdf"),
         ValidationError,
     )
     expect_raises(
-        "拒绝空文件",
+        "Rejects an empty file",
         lambda: tiny.validate_file("empty.txt", b""),
         ValidationError,
     )
     check(
-        "路径清洗：目录穿越被中和",
+        "Path sanitization: directory traversal is neutralized",
         lambda: _assert_safe_path(
             storage.build_storage_path(TEST_OWNER, session_id, "../../etc/passwd.pdf")
         ),
     )
 
-    # --- 3. 五种格式上传 -------------------------------------------------
-    print("\n[4/9] 上传（PDF / DOCX / PPTX / TXT / MD）")
+    # --- 3. Upload five formats ------------------------------------------
+    print("\n[4/9] Upload (PDF / DOCX / PPTX / TXT / MD)")
     first_upload: dict[str, Any] | None = None
     for ext, payload in SAMPLES.items():
         upload = check(
@@ -195,49 +195,49 @@ def main() -> int:
 
     path = first_upload["storage_path"]
     if path.startswith(f"{TEST_OWNER}/{session_id}/"):
-        ok(f"路径规范正确：{path}")
+        ok(f"Path convention is correct: {path}")
     else:
-        fail("路径规范正确", f"实际 {path}")
+        fail("Path convention is correct", f"Actual {path}")
 
-    # --- 4. 存在性 / 元数据 / 下载 ---------------------------------------
-    print("\n[5/9] 存在性、对象元数据、下载")
+    # --- 4. Existence / metadata / download ------------------------------
+    print("\n[5/9] Existence, object metadata, download")
     check(
-        "file_exists() 对已上传返回 True",
+        "file_exists() returns True for an uploaded file",
         lambda: _assert_true(storage.file_exists(path)),
     )
     check(
-        "file_exists() 对不存在返回 False",
+        "file_exists() returns False for a missing file",
         lambda: _assert_false(storage.file_exists(f"{TEST_OWNER}/_unassigned/nope.pdf")),
     )
 
     obj_meta = check(
-        "get_file_metadata() 返回对象信息",
+        "get_file_metadata() returns object info",
         lambda: storage.get_file_metadata(path),
     )
     if obj_meta is not None:
-        print(f"       对象元数据：{ {k: obj_meta.get(k) for k in ('name', 'id')} }")
+        print(f"       Object metadata: { {k: obj_meta.get(k) for k in ('name', 'id')} }")
 
-    downloaded = check("download_file() 下载成功", lambda: storage.download_file(path))
+    downloaded = check("download_file() downloads successfully", lambda: storage.download_file(path))
     if downloaded is not None:
         if downloaded == SAMPLES["pdf"]:
-            ok("下载内容与上传一致（字节级）")
+            ok("Downloaded content matches the upload (byte-level)")
         else:
-            fail("下载内容与上传一致", f"长度 {len(downloaded)} vs {len(SAMPLES['pdf'])}")
+            fail("Downloaded content matches the upload", f"length {len(downloaded)} vs {len(SAMPLES['pdf'])}")
 
     signed = check(
-        "create_signed_url() 生成短期签名 URL",
+        "create_signed_url() creates a short-lived signed URL",
         lambda: storage.create_signed_url(path, expires_in=60),
     )
     if signed:
         if signed.startswith("http") and "token=" in signed:
-            ok("签名 URL 格式正确（私有桶访问方式）")
+            ok("Signed URL format is correct (private bucket access)")
         else:
-            fail("签名 URL 格式正确", signed[:80])
+            fail("Signed URL format is correct", signed[:80])
 
-    # --- 5. 数据库元数据 -------------------------------------------------
-    print("\n[6/9] 数据库元数据（uploaded_files）")
+    # --- 5. Database metadata --------------------------------------------
+    print("\n[6/9] Database metadata (uploaded_files)")
     record = check(
-        "create_file_record() 写入元数据",
+        "create_file_record() writes metadata",
         lambda: files.create_file_record(
             TEST_OWNER,
             first_upload["original_filename"],
@@ -253,36 +253,36 @@ def main() -> int:
         return _summary()
 
     fetched = check(
-        "get_file_metadata() 读回元数据",
+        "get_file_metadata() reads metadata back",
         lambda: files.get_file_metadata(record["id"], TEST_OWNER),
     )
     if fetched is not None:
         if fetched["storage_path"] == path and fetched["file_size"] == len(SAMPLES["pdf"]):
-            ok("元数据与 Storage 对象一致")
+            ok("Metadata matches the Storage object")
         else:
-            fail("元数据与 Storage 对象一致", str(fetched))
+            fail("Metadata matches the Storage object", str(fetched))
 
     by_path = check(
-        "get_file_by_storage_path() 反查成功",
+        "get_file_by_storage_path() lookup succeeds",
         lambda: files.get_file_by_storage_path(path, TEST_OWNER),
     )
     if by_path is None:
-        fail("get_file_by_storage_path() 返回非空", "返回 None")
+        fail("get_file_by_storage_path() returns non-null", "returned None")
 
-    # --- 6. 元数据更新（解析文本） ---------------------------------------
-    print("\n[7/9] 元数据更新")
+    # --- 6. Metadata update (extracted text) -----------------------------
+    print("\n[7/9] Metadata update")
     updated = check(
-        "update_file_metadata() 写入 extracted_text",
-        lambda: files.save_extracted_text(TEST_OWNER, record["id"], "第一章 操作系统概述……"),
+        "update_file_metadata() writes extracted_text",
+        lambda: files.save_extracted_text(TEST_OWNER, record["id"], "Chapter 1 Operating Systems Overview..."),
     )
     if updated is not None:
-        if updated.get("extracted_text", "").startswith("第一章"):
-            ok("extracted_text 已更新")
+        if updated.get("extracted_text", "").startswith("Chapter 1"):
+            ok("extracted_text updated")
         else:
-            fail("extracted_text 已更新", str(updated.get("extracted_text")))
+            fail("extracted_text updated", str(updated.get("extracted_text")))
 
     check(
-        "元数据更新失败会被拒绝（越权）",
+        "Unauthorized metadata updates are rejected",
         lambda: _assert_not_found(
             lambda: files.update_file_metadata(
                 f"other-owner-{uuid.uuid4().hex[:8]}", record["id"], extracted_text="x"
@@ -290,51 +290,51 @@ def main() -> int:
         ),
     )
 
-    # --- 7. 删除 ---------------------------------------------------------
-    print("\n[8/9] 删除（对象 + 元数据）")
-    removed = check("delete_file() 删除对象", lambda: storage.delete_file(path))
+    # --- 7. Delete -------------------------------------------------------
+    print("\n[8/9] Delete (object + metadata)")
+    removed = check("delete_file() deletes the object", lambda: storage.delete_file(path))
     if removed:
         check(
-            "删除后 file_exists() 为 False",
+            "file_exists() is False after deletion",
             lambda: _assert_false(storage.file_exists(path)),
         )
         if path in UPLOADED_PATHS:
             UPLOADED_PATHS.remove(path)
 
     check(
-        "delete_file_metadata() 删除元数据",
+        "delete_file_metadata() deletes metadata",
         lambda: _assert_true(files.delete_file_metadata(TEST_OWNER, record["id"])),
     )
     check(
-        "删除后元数据查不到",
+        "Metadata is gone after deletion",
         lambda: _assert_none(files.get_file_metadata(record["id"], TEST_OWNER)),
     )
     check(
-        "重复删除对象是幂等的",
+        "Deleting the object twice is idempotent",
         lambda: _assert_false(storage.delete_file(path)),
     )
 
-    # --- 8. 清理 ---------------------------------------------------------
-    print("\n[9/9] 清理")
-    check("清理剩余测试对象", lambda: _cleanup_storage_ok(storage))
-    check("清理测试数据库记录", lambda: _cleanup_db_ok(TEST_OWNER))
+    # --- 8. Cleanup ------------------------------------------------------
+    print("\n[9/9] Cleanup")
+    check("Clean up remaining test objects", lambda: _cleanup_storage_ok(storage))
+    check("Clean up test database records", lambda: _cleanup_db_ok(TEST_OWNER))
 
     return _summary()
 
 
 # ---------------------------------------------------------------------------
-# 断言辅助
+# Assertion helpers
 # ---------------------------------------------------------------------------
 def _assert_true(value: Any) -> None:
-    assert value is True, f"期望 True，实际 {value!r}"
+    assert value is True, f"Expected True, got {value!r}"
 
 
 def _assert_false(value: Any) -> None:
-    assert value is False, f"期望 False，实际 {value!r}"
+    assert value is False, f"Expected False, got {value!r}"
 
 
 def _assert_none(value: Any) -> None:
-    assert value is None, f"期望 None，实际 {value!r}"
+    assert value is None, f"Expected None, got {value!r}"
 
 
 def _assert_safe_path(value: str) -> None:
@@ -348,20 +348,20 @@ def _assert_not_found(fn: Callable[[], Any]) -> None:
         fn()
     except NotFoundError:
         return
-    raise AssertionError("期望 NotFoundError，但未抛出")
+    raise AssertionError("Expected NotFoundError, but none was raised")
 
 
 def _cleanup_storage_ok(storage: FileStorage) -> None:
-    """删除残留对象，并用「Storage 的真实状态」断言。
+    """Delete leftover objects and assert against the "real Storage state".
 
-    之前的写法断言 `UPLOADED_PATHS == []`；但 cleanup_storage() 只删对象、
-    不清列表，于是清理成功却误报「仍有残留」。
+    The previous version asserted `UPLOADED_PATHS == []`, but cleanup_storage() only deletes objects
+    and does not clear the list, so a successful cleanup was falsely reported as "still leftover".
     """
-    tracked = list(UPLOADED_PATHS)          # 先记下所有处理过的路径
+    tracked = list(UPLOADED_PATHS)          # record all processed paths first
     cleanup_storage(storage)
     UPLOADED_PATHS.clear()
     still_there = [p for p in tracked if storage.file_exists(p)]
-    assert not still_there, f"Storage 中确实还有残留：{still_there}"
+    assert not still_there, f"Leftover objects remain in Storage: {still_there}"
 
 
 def _cleanup_db_ok(owner_id: str) -> None:
@@ -370,7 +370,7 @@ def _cleanup_db_ok(owner_id: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 汇总
+# Summary
 # ---------------------------------------------------------------------------
 def _summary() -> int:
     total = len(RESULTS)
@@ -378,9 +378,9 @@ def _summary() -> int:
     failed = total - passed
 
     print("\n" + "=" * 68)
-    print(f"结果：{passed}/{total} 通过，{failed} 失败")
+    print(f"Result: {passed}/{total} passed, {failed} failed")
     if failed:
-        print("\n失败项：")
+        print("\nFailures:")
         for name, ok_, detail in RESULTS:
             if not ok_:
                 print(f"  - {name}: {detail}")
@@ -392,5 +392,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except RepositoryError as exc:
-        print(f"\n[FATAL] Storage/数据库访问失败：{exc}")
+        print(f"\n[FATAL] Storage/database access failed: {exc}")
         sys.exit(2)

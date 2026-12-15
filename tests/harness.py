@@ -1,4 +1,4 @@
-"""第二阶段测试公共工具（供 test_owner / test_device_* / test_data_isolation 复用）。"""
+"""Phase 2 shared test utilities (reused by test_owner / test_device_* / test_data_isolation)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ TABLES_IN_DELETE_ORDER = (
 
 
 class Harness:
-    """极简测试运行器：打印 [PASS]/[FAIL]/[SKIP] 并汇总。"""
+    """Minimal test runner: prints [PASS]/[FAIL]/[SKIP] and a summary."""
 
     def __init__(self, title: str) -> None:
         self.title = title
@@ -31,7 +31,7 @@ class Harness:
         print(title)
         print("=" * 68)
 
-    # -- 输出 ------------------------------------------------------------
+    # -- output ----------------------------------------------------------
     def section(self, text: str) -> None:
         print(f"\n{text}")
 
@@ -44,7 +44,7 @@ class Harness:
         else:
             print(f"  [FAIL] {name}\n         {detail}")
 
-    # -- 断言 ------------------------------------------------------------
+    # -- assertions ------------------------------------------------------
     def check(self, name: str, fn: Callable[[], Any]) -> Any:
         try:
             value = fn()
@@ -58,20 +58,20 @@ class Harness:
         try:
             fn()
         except exc_type as exc:
-            self._record(name, "PASS", f"抛出 {type(exc).__name__}")
+            self._record(name, "PASS", f"raised {type(exc).__name__}")
             return True
         except Exception as exc:  # noqa: BLE001
-            self._record(name, "FAIL", f"非预期异常 {type(exc).__name__}: {exc}")
+            self._record(name, "FAIL", f"unexpected exception {type(exc).__name__}: {exc}")
             return False
-        self._record(name, "FAIL", f"预期 {exc_type.__name__}，但正常返回")
+        self._record(name, "FAIL", f"expected {exc_type.__name__}, but returned normally")
         return False
 
     def assert_that(self, name: str, fn: Callable[[], Any]) -> bool:
-        """fn 内部用 assert 表达预期。"""
+        """fn expresses expectations using assert internally."""
         try:
             fn()
         except AssertionError as exc:
-            self._record(name, "FAIL", str(exc) or "断言失败")
+            self._record(name, "FAIL", str(exc) or "assertion failed")
             return False
         except Exception as exc:  # noqa: BLE001
             self._record(name, "FAIL", f"{type(exc).__name__}: {exc}")
@@ -82,7 +82,7 @@ class Harness:
     def skip(self, name: str, reason: str) -> None:
         self._record(name, "SKIP", reason)
 
-    # -- 汇总 ------------------------------------------------------------
+    # -- summary ---------------------------------------------------------
     def summary(self) -> int:
         total = len(self.results)
         passed = sum(1 for _, status, _ in self.results if status == "PASS")
@@ -90,13 +90,13 @@ class Harness:
         skipped = sum(1 for _, status, _ in self.results if status == "SKIP")
 
         print("\n" + "=" * 68)
-        line = f"结果：{passed}/{total} 通过"
+        line = f"Result: {passed}/{total} passed"
         if skipped:
-            line += f"，{skipped} 跳过"
-        line += f"，{failed} 失败"
+            line += f", {skipped} skipped"
+        line += f", {failed} failed"
         print(line)
         if failed:
-            print("\n失败项：")
+            print("\nFailures:")
             for name, status, detail in self.results:
                 if status == "FAIL":
                     print(f"  - {name}: {detail}")
@@ -105,13 +105,13 @@ class Harness:
 
 
 def cleanup_owner(owner_id: str) -> None:
-    """只删除指定 owner 的数据，不触碰真实记录。"""
+    """Delete only the given owner's data, never touching real records."""
     client = get_supabase_client()
     for table in TABLES_IN_DELETE_ORDER:
         try:
             client.table(table).delete().eq("owner_id", owner_id).execute()
         except Exception as exc:  # noqa: BLE001
-            print(f"  [WARN] 清理 {table} 失败：{exc}")
+            print(f"  [WARN] failed to clean up {table}: {exc}")
 
 
 def cleanup_owner_set(owner_ids: list[str]) -> None:
@@ -119,14 +119,14 @@ def cleanup_owner_set(owner_ids: list[str]) -> None:
         cleanup_owner(owner_id)
 
 
-#: 第二阶段迁移新增的字段（表, 列）
+#: Columns added by the Phase 2 migration (table, column)
 STAGE2_COLUMNS = (
     ("owners", "owner_key_hash"),
     ("owners", "owner_key_created_at"),
     ("devices", "user_agent"),
 )
 
-#: 第三阶段迁移新增的字段/表
+#: Columns/tables added by the Phase 3 migration
 STAGE3_COLUMNS = (
     ("review_records", "exam_settings"),
     ("review_records", "public_exam_data"),
@@ -138,31 +138,31 @@ STAGE3_COLUMNS = (
 
 
 def require_stage2_schema() -> bool:
-    """前置检查：确认 0002_device_auth.sql 已执行。
+    """Pre-check: confirm 0002_device_auth.sql has been run.
 
-    缺字段时给出可操作的提示，而不是让测试在深处抛 42703。
+    When a column is missing, give an actionable hint instead of letting the test fail deep inside with 42703.
     """
     client = get_supabase_client()
     missing: list[str] = []
     for table, column in STAGE2_COLUMNS:
         try:
             client.table(table).select(column).limit(1).execute()
-        except Exception:  # noqa: BLE001 - 缺列一定是异常
+        except Exception:  # noqa: BLE001 - a missing column always raises
             missing.append(f"{table}.{column}")
 
     if missing:
         print("\n" + "!" * 68)
-        print("[缺少数据库迁移] 以下字段不存在：" + "、".join(missing))
-        print("请到 Supabase → SQL Editor 执行：")
+        print("[Missing database migration] These columns do not exist: " + ", ".join(missing))
+        print("Please run the following in Supabase → SQL Editor:")
         print("  database/migrations/0002_device_auth.sql")
-        print("执行完成后重新运行本测试。")
+        print("Then re-run this test.")
         print("!" * 68)
         return False
     return True
 
 
 def require_stage3_schema() -> bool:
-    """前置检查：确认 0003_review_flow.sql 已执行。"""
+    """Pre-check: confirm 0003_review_flow.sql has been run."""
     client = get_supabase_client()
     missing: list[str] = []
     for table, column in STAGE3_COLUMNS:
@@ -173,10 +173,10 @@ def require_stage3_schema() -> bool:
 
     if missing:
         print("\n" + "!" * 68)
-        print("[缺少数据库迁移] 以下字段/表不存在：" + "、".join(missing))
-        print("请到 Supabase → SQL Editor 执行：")
+        print("[Missing database migration] These columns/tables do not exist: " + ", ".join(missing))
+        print("Please run the following in Supabase → SQL Editor:")
         print("  database/migrations/0003_review_flow.sql")
-        print("执行完成后重新运行本测试。")
+        print("Then re-run this test.")
         print("!" * 68)
         return False
     return True

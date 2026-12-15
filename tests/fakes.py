@@ -1,11 +1,11 @@
-"""第三阶段测试用的确定性假数据与假 LLM runner。
+"""Deterministic fake data and a fake LLM runner for Phase 3 tests.
 
-为什么用假 runner 而不是真的调模型：
-  * 测试必须可复现、零成本、不依赖网络；
-  * 真正要验证的是「解析 → 校验 → 拆分 public/internal → 落库 → 恢复」，
-    这部分与模型质量无关；
-  * 想验证真实模型时，把 runner 换成默认的 CrewAI 实现即可（见各 Agent 的
-    `runner` 参数），或运行 `RUN_LIVE_LLM=1 python -m tests.test_outline_agent`。
+Why a fake runner rather than a real model call:
+  * Tests must be reproducible, zero-cost, and network-independent;
+  * What actually needs verifying is "parse → validate → split public/internal → persist → restore",
+    which does not depend on model quality;
+  * To verify the real model, replace the runner with the default CrewAI implementation (see each Agent's
+    `runner` parameter), or run `RUN_LIVE_LLM=1 python -m tests.test_outline_agent`.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from agents.outline_teacher import OutlineTeacher
 from services.review_service import ReviewService
 
 # ---------------------------------------------------------------------------
-# 示例课件（模拟一份操作系统讲义）
+# Sample courseware (simulates an Operating Systems lecture handout)
 # ---------------------------------------------------------------------------
 SAMPLE_TEXT = """
 第 1 章 操作系统概述
@@ -38,7 +38,7 @@ SAMPLE_TEXT = """
 """
 
 # ---------------------------------------------------------------------------
-# 假的大纲输出
+# Fake outline output
 # ---------------------------------------------------------------------------
 OUTLINE_PAYLOAD = {
     "course_name": "操作系统",
@@ -91,7 +91,7 @@ OUTLINE_PAYLOAD = {
                     "key_points": ["固定时间片", "避免长作业独占 CPU"],
                     "definitions": [],
                     "important_concepts": [],
-                    # 故意用中文，验证 importance 归一化
+                    # Deliberately Chinese to verify importance normalization
                     "importance": "重要",
                 }
             ],
@@ -102,7 +102,7 @@ OUTLINE_PAYLOAD = {
 }
 
 # ---------------------------------------------------------------------------
-# 假的试卷输出：总分 50（故意不是 100，用于验证百分制换算）
+# Fake exam output: total 50 marks (deliberately not 100, to verify the 100-point conversion)
 # ---------------------------------------------------------------------------
 EXAM_PAYLOAD = {
     "exam_title": "操作系统测验",
@@ -180,10 +180,10 @@ EXAM_PAYLOAD = {
     ],
 }
 
-#: 默认答卷：4 题对 3 题、简答得部分分
+#: Default answer sheet: 3 of 4 objective questions correct, short answer gets partial credit
 SAMPLE_ANSWERS = {
     "q1": "D",
-    "q2": "A",          # 错
+    "q2": "A",          # wrong
     "q3": "对",
     "q4": "时间片轮转",
     "q5": "进程是资源分配的单位，线程是调度的单位。",
@@ -191,22 +191,22 @@ SAMPLE_ANSWERS = {
 
 
 # ---------------------------------------------------------------------------
-# 假 runner
+# Fake runner
 # ---------------------------------------------------------------------------
 def outline_runner(description: str, expected: str) -> str:
     return json.dumps(OUTLINE_PAYLOAD, ensure_ascii=False)
 
 
 def exam_runner(description: str, expected: str) -> str:
-    # 模拟模型偶尔包一层代码块
+    # Simulate the model occasionally wrapping the output in a code block
     return "```json\n" + json.dumps(EXAM_PAYLOAD, ensure_ascii=False) + "\n```"
 
 
 def make_grading_runner(awarded: float = 6.0, status: str = "partial"):
-    """简答题批改假输出：按提示词里的「满分」自动 clamp。"""
+    """Fake short-answer grading output: auto-clamps to the "full marks" value stated in the prompt."""
 
     def runner(description: str, expected: str) -> str:
-        match = re.search(r"满分：\s*([0-9.]+)\s*分", description)
+        match = re.search(r"Full marks:\s*([0-9.]+)", description)
         full = float(match.group(1)) if match else awarded
         score = min(awarded, full)
         payload = {
@@ -221,14 +221,14 @@ def make_grading_runner(awarded: float = 6.0, status: str = "partial"):
 
 
 # ---------------------------------------------------------------------------
-# 组装
+# Wiring
 # ---------------------------------------------------------------------------
 def make_service(
     *,
     awarded: float = 6.0,
     grading_status: str = "partial",
 ) -> ReviewService:
-    """构造一个全假依赖的 ReviewService（不触网、不花钱）。"""
+    """Construct a ReviewService with all-fake dependencies (no network, no cost)."""
     return ReviewService(
         outline_teacher=OutlineTeacher(runner=outline_runner),
         examiner=Examiner(runner=exam_runner),

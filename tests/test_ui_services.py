@@ -1,10 +1,10 @@
-"""第四阶段 · UI 服务层与格式化测试。
+"""Phase 4 · UI service layer and formatting tests.
 
-运行：python -m tests.test_ui_services
+Run: python -m tests.test_ui_services
 
-分两部分：
-  A. 纯函数（无需数据库/网络）
-  B. 真实 Supabase（需要 0002 + 0003 迁移已执行）
+Two parts:
+  A. Pure functions (no database/network)
+  B. Real Supabase (requires migrations 0002 + 0003 to be applied)
 """
 
 from __future__ import annotations
@@ -40,82 +40,82 @@ from ui import components  # noqa: E402
 
 
 def main() -> int:
-    h = Harness("第四阶段 · UI 服务层")
+    h = Harness("Phase 4 · UI service layer")
 
     # ==================================================================
-    h.section("[A1] 大纲 Markdown")
+    h.section("[A1] Outline Markdown")
     outline = _outline()
     md = components.outline_to_markdown(outline)
-    h.assert_that("包含课程名", lambda: _in("操作系统", md))
-    h.assert_that("包含章节标题", lambda: _in("### 1. 第 1 章", md))
-    h.assert_that("包含重点标记", lambda: _in("🔴 重点", md))
-    h.assert_that("包含定义", lambda: _in("📖", md))
-    h.assert_that("包含核心概念", lambda: _in("核心概念", md))
+    h.assert_that("Contains the course name", lambda: _in("操作系统", md))
+    h.assert_that("Contains the chapter heading", lambda: _in("### 1. 第 1 章", md))
+    h.assert_that("Contains the key marker", lambda: _in("🔴 Key", md))
+    h.assert_that("Contains a definition", lambda: _in("📖", md))
+    h.assert_that("Contains core concepts", lambda: _in("Core concepts", md))
 
     # ==================================================================
-    h.section("[A2] 报告 Markdown 与统计")
+    h.section("[A2] Report Markdown and counts")
     report = _report()
     report_md = components.report_to_markdown(report)
     h.assert_that(
-        "包含百分制得分", lambda: _in(f"{report.percent_score:g}", report_md)
+        "Contains the 100-point score", lambda: _in(f"{report.percent_score:g}", report_md)
     )
-    h.assert_that("包含薄弱知识点", lambda: _in("进程与线程的区别", report_md))
+    h.assert_that("Contains the weak knowledge point", lambda: _in("进程与线程的区别", report_md))
     counts = components.report_summary_counts(report)
-    h.assert_that("正确题数为 1", lambda: _eq(counts["correct"], 1))
-    h.assert_that("错误题数为 1", lambda: _eq(counts["incorrect"], 1))
-    h.assert_that("部分正确为 1", lambda: _eq(counts["partial"], 1))
+    h.assert_that("1 correct question", lambda: _eq(counts["correct"], 1))
+    h.assert_that("1 incorrect question", lambda: _eq(counts["incorrect"], 1))
+    h.assert_that("1 partially correct question", lambda: _eq(counts["partial"], 1))
 
     # ==================================================================
-    h.section("[A3] 阶段与题型文案")
+    h.section("[A3] Stage and question type labels")
     h.assert_that(
-        "阶段文案", lambda: _eq(components.stage_label(ReviewStage.AWAITING_ANSWERS), "答题中")
+        "Stage label", lambda: _eq(components.stage_label(ReviewStage.AWAITING_ANSWERS), "Answering")
     )
     h.assert_that(
-        "阶段文案支持字符串",
-        lambda: _eq(components.stage_label("completed"), "已完成"),
+        "Stage label accepts a string",
+        lambda: _eq(components.stage_label("completed"), "Completed"),
     )
     h.assert_that(
-        "题型文案", lambda: _eq(components.question_type_label("multiple_choice"), "单选题")
+        "Question type label", lambda: _eq(components.question_type_label("multiple_choice"), "Multiple choice")
     )
-    h.assert_that("时间格式化", lambda: _eq(components.fmt_dt("2026-12-12T21:00:00+00:00"), "2026-12-12 21:00"))
-    h.assert_that("空时间", lambda: _eq(components.fmt_dt(None), "—"))
-    h.assert_that("截断", lambda: _eq(components.truncate("a" * 20, 10), "a" * 9 + "…"))
-    h.assert_that("分数表情", lambda: _eq(components.score_emoji(95), "🏆"))
+    h.assert_that("Time formatting", lambda: _eq(components.fmt_dt("2026-12-12T21:00:00+00:00"), "2026-12-12 21:00"))
+    h.assert_that("Empty time", lambda: _eq(components.fmt_dt(None), "—"))
+    h.assert_that("Truncation", lambda: _eq(components.truncate("a" * 20, 10), "a" * 9 + "…"))
+    h.assert_that("Score emoji", lambda: _eq(components.score_emoji(95), "🏆"))
 
     # ==================================================================
-    h.section("[A4] 大纲子集（错题重练）")
+    h.section("[A4] Outline subset (mistake practice)")
     subset = outline.subset(["时间片轮转"])
-    h.assert_that("只剩 1 个知识点", lambda: _eq(len(subset.all_topics()), 1))
+    h.assert_that("Only 1 knowledge point remains", lambda: _eq(len(subset.all_topics()), 1))
     h.assert_that(
-        "保留的是指定知识点",
+        "Keeps the specified knowledge point",
         lambda: _eq(subset.all_topics()[0].name, "时间片轮转"),
     )
-    h.assert_that("找不到时返回空大纲", lambda: _eq(len(outline.subset(["不存在"]).all_topics()), 0))
+    h.assert_that("Returns an empty outline when nothing matches", lambda: _eq(len(outline.subset(["不存在"]).all_topics()), 0))
 
     # ==================================================================
-    h.section("[A5] 答疑老师（假 runner）")
+    h.section("[A5] Course tutor (fake runner)")
     qa = QATeacher(runner=lambda d, e: "## 时间片轮转\n\n- 固定时间片\n- 避免独占")
-    answer = h.check("answer() 返回 Markdown", lambda: qa.answer("什么是时间片轮转？", SAMPLE_TEXT))
+    answer = h.check("answer() returns Markdown", lambda: qa.answer("什么是时间片轮转？", SAMPLE_TEXT))
     if answer:
-        h.assert_that("回答非空", lambda: _gt(len(answer), 10))
-        h.assert_that("保留 Markdown 结构", lambda: _in("##", answer))
+        h.assert_that("Answer is non-empty", lambda: _gt(len(answer), 10))
+        h.assert_that("Preserves Markdown structure", lambda: _in("##", answer))
 
     fenced = QATeacher(runner=lambda d, e: "```\n正文内容\n```")
     h.assert_that(
-        "去掉代码块包裹",
+        "Strips code-fence wrapping",
         lambda: _eq(fenced.answer("q", SAMPLE_TEXT), "正文内容"),
     )
-    h.expect("空问题被拒绝", lambda: qa.answer("   ", SAMPLE_TEXT), ValueError)
+    h.expect("Rejects an empty question", lambda: qa.answer("   ", SAMPLE_TEXT), ValueError)
     h.expect(
-        "空回答抛错",
+        "Raises on an empty answer",
         lambda: QATeacher(runner=lambda d, e: "   ").answer("q", SAMPLE_TEXT),
         RuntimeError,
     )
 
     # ==================================================================
-    h.section("[B] 数据库集成")
+    h.section("[B] Database integration")
     if not require_stage2_schema() or not require_stage3_schema():
-        h.skip("UI 服务层数据库测试", "迁移未执行")
+        h.skip("UI service layer database tests", "migrations not applied")
         return h.summary()
 
     owner_ids: list[str] = []
@@ -123,7 +123,7 @@ def main() -> int:
     storage_path: str | None = None
 
     try:
-        ctx, owner_id, _ = h.check("创建测试 Owner + 设备", _make_ctx)
+        ctx, owner_id, _ = h.check("Create test Owner + device", _make_ctx)
         if ctx is None:
             return h.summary()
         owner_ids.append(owner_id)
@@ -133,23 +133,23 @@ def main() -> int:
             return h.summary()
 
         sessions = chat_service.list_sessions(ctx)
-        h.assert_that("会话出现在列表里", lambda: _in(session["id"], [s["id"] for s in sessions]))
+        h.assert_that("Session appears in the list", lambda: _in(session["id"], [s["id"] for s in sessions]))
 
         h.check(
             "chat_service.add_message",
             lambda: chat_service.add_message(ctx, session["id"], "user", "你好"),
         )
         messages = chat_service.list_messages(ctx, session["id"])
-        h.assert_that("消息已保存", lambda: _eq(len(messages), 1))
-        h.assert_that("消息内容正确", lambda: _eq(messages[0]["content"], "你好"))
+        h.assert_that("Message was saved", lambda: _eq(len(messages), 1))
+        h.assert_that("Message content is correct", lambda: _eq(messages[0]["content"], "你好"))
 
         h.expect(
-            "空消息被拒绝",
+            "Rejects an empty message",
             lambda: chat_service.add_message(ctx, session["id"], "user", "   "),
             Exception,
         )
 
-        # --- 文件服务 ---------------------------------------------------
+        # --- File service ----------------------------------------------
         record = h.check(
             "file_service.upload_courseware",
             lambda: file_service.upload_courseware(
@@ -158,15 +158,15 @@ def main() -> int:
         )
         if record is not None:
             storage_path = record["storage_path"]
-            h.assert_that("元数据含 storage_path", lambda: _truthy(record.get("storage_path")))
+            h.assert_that("Metadata contains storage_path", lambda: _truthy(record.get("storage_path")))
             h.assert_that(
-                "文本已解析",
+                "Text was extracted",
                 lambda: _gt(len(record.get("extracted_text") or ""), 20),
             )
             files = file_service.list_courseware(ctx, session_id=session["id"])
-            h.assert_that("课件出现在列表里", lambda: _eq(len(files), 1))
+            h.assert_that("Courseware appears in the list", lambda: _eq(len(files), 1))
 
-        # --- 复习 + 重练 ------------------------------------------------
+        # --- Review + retake --------------------------------------------
         service = make_service()
         state = service.start(ctx, session["id"])
         state.extracted_text = SAMPLE_TEXT
@@ -178,25 +178,25 @@ def main() -> int:
         state = service.submit_answers(ctx, state, {"q1": "D", "q2": "A", "q3": "对", "q4": "RR", "q5": "只答了一半"})
         state = service.grade(ctx, state)
 
-        h.assert_that("批改完成", lambda: _truthy(state.grading_results))
-        h.assert_that("识别出薄弱点", lambda: _gte(len(state.grading_results.weak_points), 1))
+        h.assert_that("Grading completed", lambda: _truthy(state.grading_results))
+        h.assert_that("Identifies weak points", lambda: _gte(len(state.grading_results.weak_points), 1))
 
         first_exam_id = state.public_exam.exam_id
         first_review_id = state.review_id
-        retaken = h.check("retake() 重新出题", lambda: service.retake(ctx, state))
+        retaken = h.check("retake() generates a new quiz", lambda: service.retake(ctx, state))
         if retaken is not None:
             h.assert_that(
-                "生成了新试卷", lambda: _neq(retaken.public_exam.exam_id, first_exam_id)
+                "Generated a new exam", lambda: _neq(retaken.public_exam.exam_id, first_exam_id)
             )
             h.assert_that(
-                "新试卷题目数仍为 5", lambda: _eq(len(retaken.exam_questions), 5)
+                "New exam still has 5 questions", lambda: _eq(len(retaken.exam_questions), 5)
             )
             h.assert_that(
-                "重练创建了新复习记录（不覆盖旧卷）",
+                "Retake created a new review record (does not overwrite the old paper)",
                 lambda: _neq(retaken.review_id, first_review_id),
             )
             h.assert_that(
-                "旧复习记录仍可读且保留原卷",
+                "Old review record is still readable and keeps its exam",
                 lambda: _eq(
                     len(
                         service.load(ctx, first_review_id).public_exam.questions
@@ -205,12 +205,12 @@ def main() -> int:
                 ),
             )
             h.assert_that(
-                "历史测验列表包含新旧两次",
+                "Quiz history list contains both old and new attempts",
                 lambda: _eq(len(service.list_attempts(ctx, session["id"])), 2),
             )
 
         h.expect(
-            "同一份试卷不能二次出题",
+            "The same exam cannot be generated twice",
             lambda: service.generate_exam(ctx, retaken),
             StageError,
         )
@@ -222,17 +222,17 @@ def main() -> int:
         )
         weak_state = service.grade(ctx, weak_state)
         h.assert_that(
-            "重练后又出现薄弱点", lambda: _gte(len(weak_state.grading_results.weak_points), 1)
+            "Weak points appear again after the retake", lambda: _gte(len(weak_state.grading_results.weak_points), 1)
         )
         h.check(
-            "retake_weak() 只练错题",
+            "retake_weak() practices mistakes only",
             lambda: service.retake_weak(ctx, weak_state),
         )
 
-        # --- 删除会话（软删除）------------------------------------------
-        h.check("delete_session 软删除", lambda: chat_service.delete_session(ctx, session["id"]))
+        # --- Delete session (soft delete) -------------------------------
+        h.check("delete_session soft-deletes", lambda: chat_service.delete_session(ctx, session["id"]))
         remaining = [s["id"] for s in chat_service.list_sessions(ctx)]
-        h.assert_that("软删除后从列表消失", lambda: _not_in(session["id"], remaining))
+        h.assert_that("Disappears from the list after soft delete", lambda: _not_in(session["id"], remaining))
 
         h.check(
             "delete_courseware",
@@ -247,14 +247,14 @@ def main() -> int:
                 get_storage().delete_file(storage_path)
             except Exception:  # noqa: BLE001
                 pass
-        h.section("[清理]")
-        h.check("清理测试数据", lambda: _cleanup(owner_ids))
+        h.section("[cleanup]")
+        h.check("Clean up test data", lambda: _cleanup(owner_ids))
 
     return h.summary()
 
 
 # ---------------------------------------------------------------------------
-# 构造测试数据
+# Test data builders
 # ---------------------------------------------------------------------------
 def _outline() -> CourseOutline:
     return make_service()._outline_teacher.generate(SAMPLE_TEXT)
@@ -298,35 +298,35 @@ def _make_ctx() -> tuple[OwnerContext, str, str]:
 def _cleanup(owner_ids: list[str]) -> None:
     for owner_id in owner_ids:
         cleanup_owner(owner_id)
-        assert owner_manager.get_owner(owner_id) is None, "owner 未被清理"
+        assert owner_manager.get_owner(owner_id) is None, "owner was not cleaned up"
 
 
 def _eq(actual, expected) -> None:
-    assert actual == expected, f"期望 {expected!r}，实际 {actual!r}"
+    assert actual == expected, f"Expected {expected!r}, got {actual!r}"
 
 
 def _neq(a, b) -> None:
-    assert a != b, f"两者不应相等：{a!r}"
+    assert a != b, f"Values should differ: {a!r}"
 
 
 def _gt(actual, expected) -> None:
-    assert actual > expected, f"期望 > {expected}，实际 {actual}"
+    assert actual > expected, f"Expected > {expected}, got {actual}"
 
 
 def _gte(actual, expected) -> None:
-    assert actual >= expected, f"期望 >= {expected}，实际 {actual}"
+    assert actual >= expected, f"Expected >= {expected}, got {actual}"
 
 
 def _truthy(value) -> None:
-    assert value, f"期望非空，实际 {value!r}"
+    assert value, f"Expected a truthy value, got {value!r}"
 
 
 def _in(needle, haystack) -> None:
-    assert needle in haystack, f"{needle!r} 不在其中"
+    assert needle in haystack, f"{needle!r} is not present"
 
 
 def _not_in(needle, haystack) -> None:
-    assert needle not in haystack, f"{needle!r} 不应出现"
+    assert needle not in haystack, f"{needle!r} should not appear"
 
 
 if __name__ == "__main__":

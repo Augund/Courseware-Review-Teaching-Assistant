@@ -1,8 +1,8 @@
-"""课件文本抽取（PDF / DOCX / PPTX / TXT / MD）。
+"""Courseware text extraction (PDF / DOCX / PPTX / TXT / MD).
 
-这段逻辑原先内联在 app.py 的上传回调里。第三阶段需要它被 Flow 复用，
-所以抽成独立模块；app.py 本轮不做改动（第四阶段再切过来），
-因此不影响已经跑通的 UI。
+This logic was originally inlined in app.py's upload callback. Phase 3 needs it reusable by the Flow,
+so it was extracted into its own module; app.py is unchanged this round (it switches over in Phase 4),
+so the already-working UI is unaffected.
 """
 
 from __future__ import annotations
@@ -16,17 +16,17 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = ("pdf", "docx", "pptx", "txt", "md")
 
-#: 抽取结果上限，避免超长文本撑爆上下文与数据库字段
+#: Cap on the extracted result, to avoid overly long text blowing up the context and database fields
 MAX_EXTRACT_CHARS = 200_000
 
 
 def extract_text(filename: str, data: bytes) -> str:
-    """按扩展名抽取纯文本。"""
+    """Extract plain text by file extension."""
     ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
     if ext not in SUPPORTED_EXTENSIONS:
-        raise ValidationError(f"不支持的文件类型：.{ext}")
+        raise ValidationError(f"Unsupported file type: .{ext}")
     if not data:
-        raise ValidationError("文件内容为空")
+        raise ValidationError("File content is empty")
 
     if ext == "pdf":
         text = _extract_pdf(data)
@@ -60,7 +60,7 @@ def _extract_docx(data: bytes) -> str:
 
     document = Document(io.BytesIO(data))
     lines = [paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()]
-    # 表格里的文字也常常是考点
+    # Text in tables is often exam material too
     for table in document.tables:
         for row in table.rows:
             cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
@@ -75,7 +75,7 @@ def _extract_pptx(data: bytes) -> str:
     presentation = Presentation(io.BytesIO(data))
     chunks: list[str] = []
     for index, slide in enumerate(presentation.slides, start=1):
-        chunks.append(f"\n--- 第 {index} 页 ---")
+        chunks.append(f"\n--- Page {index} ---")
         for shape in slide.shapes:
             if hasattr(shape, "text") and shape.text.strip():
                 chunks.append(shape.text.strip())

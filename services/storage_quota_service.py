@@ -1,21 +1,21 @@
-"""项目存储容量管理（单 Bucket：study-materials）。
+"""Project storage capacity management (single bucket: study-materials).
 
-规则（与需求一致）：
-  * 项目所有课件总大小 ≤ 1 GB（`STORAGE_TOTAL_MB`，默认 1024）；
-  * 单个上传文件 ≤ 50 MB（`MAX_UPLOAD_MB`，与桶 file_size_limit 一致）；
-  * 剩余空间 = 总容量 − Storage 中**真实已用字节**。
+Rules (matching the requirements):
+  * Total size of all courseware in the project ≤ 1 GB (`STORAGE_TOTAL_MB`, default 1024);
+  * Single uploaded file ≤ 50 MB (`MAX_UPLOAD_MB`, matching the bucket's file_size_limit);
+  * Remaining space = total capacity − **actual used bytes** in Storage.
 
-已用空间的来源（方案 A）：
-  `database.storage_repository.get_bucket_usage()` → SQL 函数
-  `storage_usage_total()` 直接在 `storage.objects` 上求和，
-  因此不会因为本地记录缺失/残留而算错。
+Source of used space (Plan A):
+  `database.storage_repository.get_bucket_usage()` → the SQL function `storage_usage_total()`
+  sums directly over `storage.objects`, so missing/stale local records cannot skew the count.
 
-并发控制：
-  真正写入前先调用 `reserve_slot()` 在数据库里占用这份字节数，
-  两个设备同时上传时只有一个能通过「已用 + 未落地预留 + 本次 ≤ 1 GB」的检查。
-  上传失败/放弃时释放预留；预留过期后由下一次预留自动回收。
+Concurrency control:
+  Before writing, `reserve_slot()` claims this file's bytes in the database. When two devices upload
+  at the same time, only one passes the "used + uncommitted reservations + this ≤ 1 GB" check.
+  A failed/abandoned upload releases its reservation; expired reservations are reclaimed automatically
+  by the next reservation.
 
-重要：1 GB 是**应用级限制**，不是 Supabase 官方配额。
+Important: 1 GB is an **application-level limit**, not a Supabase official quota.
 """
 
 from __future__ import annotations
@@ -34,19 +34,19 @@ MB = 1024 * 1024
 
 
 class QuotaExceededError(RuntimeError):
-    """项目容量不足，拒绝上传。"""
+    """Not enough project capacity; upload rejected."""
 
 
 class FileTooLargeError(RuntimeError):
-    """单个文件超过 50 MB 上限。"""
+    """A single file exceeds the 50 MB limit."""
 
 
 # ---------------------------------------------------------------------------
-# 数据模型
+# Data models
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Usage:
-    """某一刻的空间快照（字节）。"""
+    """A snapshot of storage usage at a point in time (bytes)."""
 
     total_bytes: int
     used_bytes: int
@@ -55,12 +55,12 @@ class Usage:
 
     @property
     def remaining_bytes(self) -> int:
-        """至少 0；真实剩余还要扣掉未落地预留。"""
+        """At least 0; true remaining also subtracts uncommitted reservations."""
         return max(0, self.total_bytes - self.used_bytes)
 
     @property
     def available_bytes(self) -> int:
-        """扣除未落地预留后真正还能用的字节数。"""
+        """Bytes actually still available after subtracting uncommitted reservations."""
         return max(0, self.total_bytes - self.used_bytes - self.reserved_bytes)
 
     def as_dict(self) -> dict[str, int]:
@@ -76,7 +76,7 @@ class Usage:
 
 @dataclass(frozen=True)
 class QuotaDecision:
-    """上传前容量检查的结果。"""
+    """Result of the pre-upload capacity check."""
 
     size_bytes: int
     allowed: bool
@@ -86,7 +86,7 @@ class QuotaDecision:
 
 @dataclass(frozen=True)
 class Reservation:
-    """已占用的容量额度。"""
+    """An already-claimed capacity slot."""
 
     reservation_id: str
     storage_path: str
@@ -100,10 +100,10 @@ class Reservation:
 
 
 # ---------------------------------------------------------------------------
-# 格式化与纯计算（可离线测试）
+# Formatting and pure calculations (testable offline)
 # ---------------------------------------------------------------------------
 def format_bytes(size: int | float | None) -> str:
-    """人类可读的大小：0 B / 512 B / 1.5 KB / 350 MB / 1 GB。"""
+    """Human-readable size: 0 B / 512 B / 1.5 KB / 350 MB / 1 GB."""
     try:
         value = float(size or 0)
     except (TypeError, ValueError):
@@ -120,7 +120,7 @@ def format_bytes(size: int | float | None) -> str:
 
 
 def _trim(number: str, unit: str) -> str:
-    """去掉多余的 .0 / .00，让 1024 MB 显示成 1 GB、674 MB 不带小数。"""
+    """Strip redundant .0 / .00 so 1024 MB shows as 1 GB and 674 MB has no decimals."""
     text = number.rstrip("0").rstrip(".") if "." in number else number
     return f"{text} {unit}"
 
@@ -131,38 +131,38 @@ def evaluate(
     *,
     max_file_bytes: int | None = None,
 ) -> QuotaDecision:
-    """纯计算：单个文件能否放进剩余空间。
+    """Pure calculation: whether a single file fits in the remaining space.
 
-    判定顺序：大小非正 → 超过单文件上限 → 超过可分配空间。
+    Check order: non-positive size → exceeds per-file limit → exceeds available space.
     """
     if size_bytes <= 0:
-        return QuotaDecision(size_bytes, False, "文件内容为空，无法上传", usage)
+        return QuotaDecision(size_bytes, False, "File content is empty; cannot upload", usage)
 
     limit = max_file_bytes if max_file_bytes is not None else get_settings().max_upload_bytes
     if size_bytes > limit:
         return QuotaDecision(
             size_bytes,
             False,
-            f"文件过大：{format_bytes(size_bytes)}，单个文件上限 {format_bytes(limit)}",
+            f"File too large: {format_bytes(size_bytes)}; the per-file limit is {format_bytes(limit)}",
             usage,
         )
 
     if size_bytes > usage.available_bytes:
         if usage.reserved_bytes > 0:
             hint = (
-                f"空间不足：文件 {format_bytes(size_bytes)}，"
-                f"当前可用 {format_bytes(usage.available_bytes)}"
-                f"（其中 {format_bytes(usage.reserved_bytes)} 正在被其它上传占用）。"
+                f"Not enough space: file {format_bytes(size_bytes)}, "
+                f"currently available {format_bytes(usage.available_bytes)} "
+                f"({format_bytes(usage.reserved_bytes)} of which is held by other uploads). "
             )
         else:
             hint = (
-                f"空间不足：文件 {format_bytes(size_bytes)}，"
-                f"当前可用 {format_bytes(usage.available_bytes)}。"
+                f"Not enough space: file {format_bytes(size_bytes)}, "
+                f"currently available {format_bytes(usage.available_bytes)}. "
             )
         return QuotaDecision(
             size_bytes,
             False,
-            hint + "请先删除已有课件（侧边栏「已上传课件」里可以删除）后重试。",
+            hint + "Please delete existing courseware first (in the sidebar's 'Uploaded Courseware') and try again.",
             usage,
         )
 
@@ -170,13 +170,13 @@ def evaluate(
 
 
 # ---------------------------------------------------------------------------
-# 用量查询
+# Usage queries
 # ---------------------------------------------------------------------------
 def current_usage(*, use_cache: bool = True) -> Usage:
-    """读取当前空间快照。
+    """Read the current storage snapshot.
 
-    * 已用字节 / 对象数：Storage 真实统计（带 60 秒缓存）；
-    * 未落地预留：预留表里仍在有效期内的字节数（不缓存，保证并发准确）。
+    * Used bytes / object count: real Storage statistics (with a 60-second cache);
+    * Uncommitted reservations: bytes still valid in the reservation table (not cached, for accurate concurrency).
     """
     settings = get_settings()
     cache = get_usage_cache()
@@ -203,31 +203,31 @@ def current_usage(*, use_cache: bool = True) -> Usage:
 
 
 def _count_reserved_bytes() -> int:
-    """未落地的有效预留字节数（全局，不区分 Owner）。
+    """Bytes held by valid uncommitted reservations (global, regardless of Owner).
 
-    这是**全局 1 GB 额度**的一部分，所以必须跨 Owner 统计；
-    具体查询由 repository 的 `sum_active_reservations()` 完成。
+    This is part of the **global 1 GB quota**, so it must be counted across Owners;
+    the specific query is done by the repository's `sum_active_reservations()`.
     """
     try:
         return int(storage_repository.sum_active_reservations())
-    except Exception:  # noqa: BLE001 - 读不到预留表时退回 0，不影响已有检查
-        logger.debug("读取预留表失败，按 0 计算未落地预留", exc_info=True)
+    except Exception:  # noqa: BLE001 - if the reservation table is unreadable, fall back to 0
+        logger.debug("Failed to read the reservation table; treating uncommitted reservations as 0", exc_info=True)
         return 0
 
 
 def check_upload(size_bytes: int) -> QuotaDecision:
-    """上传前的检查（只读，不预留）。UI 用来提前提示。"""
+    """Pre-upload check (read-only, no reservation). Used by the UI for early warnings."""
     settings = get_settings()
     try:
         usage = current_usage()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("读取空间用量失败：%s", exc)
-        return QuotaDecision(size_bytes, False, f"无法读取存储空间状态：{exc}", None)
+        logger.warning("Failed to read storage usage: %s", exc)
+        return QuotaDecision(size_bytes, False, f"Unable to read storage usage: {exc}", None)
     return evaluate(usage, size_bytes, max_file_bytes=settings.max_upload_bytes)
 
 
 def reserve(size_bytes: int, *, owner_id: str, storage_path: str) -> Reservation | None:
-    """原子预留。返回 None 表示容量不足。"""
+    """Atomic reservation. Returns None when capacity is insufficient."""
     settings = get_settings()
     row = storage_repository.reserve_slot(
         owner_id,
@@ -247,13 +247,13 @@ def reserve(size_bytes: int, *, owner_id: str, storage_path: str) -> Reservation
         expires_at=row.get("expires_at"),
     )
     logger.info(
-        "已预留容量：%s %s（%s）", reservation.reservation_id, storage_path, format_bytes(size_bytes)
+        "Capacity reserved: %s %s (%s)", reservation.reservation_id, storage_path, format_bytes(size_bytes)
     )
     return reservation
 
 
 def commit(reservation: Reservation | None, file_id: str | None = None) -> bool:
-    """标记预留已成功落地。"""
+    """Mark the reservation as successfully committed."""
     if reservation is None:
         return False
     ok = storage_repository.commit_reservation(reservation.reservation_id, file_id)
@@ -262,13 +262,13 @@ def commit(reservation: Reservation | None, file_id: str | None = None) -> bool:
 
 
 def release(reservation: Reservation | None) -> bool:
-    """释放预留（失败/取消时调用，幂等）。"""
+    """Release the reservation (called on failure/cancel; idempotent)."""
     if reservation is None:
         return False
     try:
         ok = storage_repository.release_reservation(reservation.reservation_id)
-    except Exception as exc:  # noqa: BLE001 - 释放失败不应掩盖原始错误
-        logger.error("释放容量预留失败（将等待过期自动回收）：%s", exc)
+    except Exception as exc:  # noqa: BLE001 - a release failure must not mask the original error
+        logger.error("Failed to release capacity reservation (will be reclaimed when it expires): %s", exc)
         return False
     finally:
         invalidate_usage_cache()
@@ -276,10 +276,10 @@ def release(reservation: Reservation | None) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# UI 展示
+# UI display
 # ---------------------------------------------------------------------------
 def storage_summary(*, courseware_count: int | None = None) -> dict[str, Any]:
-    """侧边栏/课件管理区需要的全部数字。"""
+    """All the numbers the sidebar / courseware management area needs."""
     settings = get_settings()
     usage = current_usage()
     percent = (usage.used_bytes / usage.total_bytes * 100) if usage.total_bytes else 0.0
@@ -300,7 +300,7 @@ def storage_summary(*, courseware_count: int | None = None) -> dict[str, Any]:
 
 
 def preflight_message(size_bytes: int) -> str | None:
-    """上传前给用户的一句话提示；没问题时返回 None。"""
+    """One-line pre-upload message for the user; returns None when everything is fine."""
     decision = check_upload(size_bytes)
     return None if decision.allowed else decision.reason
 

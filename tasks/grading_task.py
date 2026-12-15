@@ -1,7 +1,7 @@
-"""批改老师的 Task 提示词构造。
+"""Prompt construction for the Grading Teacher's Task.
 
-只用于**简答题**。选择题/判断题/填空题由确定性规则批改，
-不让模型参与打分，避免"没有评分标准也能给分"的问题。
+Used only for **short-answer questions**. Multiple-choice / true-false / fill-in-the-blank are
+graded by deterministic rules and do not involve the model, avoiding "scoring without criteria".
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from models.exam_models import ExamQuestionInternal, ExamQuestionPublic
 GRADING_JSON_SCHEMA = """{
   "awarded_marks": 6,
   "grading_status": "correct | partial | incorrect",
-  "explanation": "针对学生答案的具体解释：哪里对、哪里错、为什么扣分",
-  "score_basis": "得分依据：逐条对应评分规则的哪一项"
+  "explanation": "Specific explanation for the student's answer: what is right, what is wrong, why points were deducted",
+  "score_basis": "Basis for the score: which rubric item each award corresponds to"
 }"""
 
 
@@ -22,41 +22,41 @@ def build_short_answer_grading_prompt(
     internal: ExamQuestionInternal,
     user_answer: str,
 ) -> tuple[str, str]:
-    """返回 (description, expected_output)。"""
-    points = "\n".join(f"- {p}" for p in internal.scoring_points) or "（未提供得分点）"
+    """Return (description, expected_output)."""
+    points = "\n".join(f"- {p}" for p in internal.scoring_points) or "(No scoring points provided)"
 
-    description = f"""你是「Grading Teacher（批改老师）」，只批改这一道简答题。
+    description = f"""You are the "Grading Teacher"; grade only this one short-answer question.
 
-评分纪律（必须遵守）：
-1. 只能依据下面的【评分规则】给分，不得自行发明新标准。
-2. 允许按得分点给部分分；分值必须是 0 到 {question.marks} 之间、最多一位小数。
-3. 若学生完全没有回答，给 0 分，grading_status 填 incorrect。
-4. explanation 要具体指出学生答对了什么、漏了什么，不能只写"回答不完整"。
-5. score_basis 必须逐条对应评分规则，说明这些分是怎么来的。
+Grading discipline (must follow):
+1. Award points only according to the [Grading Rubric] below; do not invent new criteria.
+2. Partial credit by scoring point is allowed; the mark must be between 0 and {question.marks}, with at most one decimal place.
+3. If the student did not answer at all, award 0 and set grading_status to incorrect.
+4. explanation must specifically point out what the student got right and what was missed; do not just write "incomplete answer".
+5. score_basis must map item by item to the grading rubric and explain how the marks were derived.
 
-【题目】
+[Question]
 {question.question}
 
-【标准答案】
+[Standard Answer]
 {internal.standard_answer}
 
-【得分点】
+[Scoring Points]
 {points}
 
-【评分规则】
+[Grading Rubric]
 {internal.grading_rubric}
 
-【学生答案】
+[Student Answer]
 <<<
-{user_answer or "（未作答）"}
+{user_answer or "(Unanswered)"}
 >>>
 
-满分：{question.marks} 分
+Full marks: {question.marks}
 
-按下面的 JSON 结构输出：
+Output using the following JSON structure:
 {GRADING_JSON_SCHEMA}
 """
-    expected = "一个 JSON 对象，包含 awarded_marks、grading_status、explanation、score_basis。" + JSON_ONLY_RULE
+    expected = "A JSON object containing awarded_marks, grading_status, explanation, and score_basis." + JSON_ONLY_RULE
     return description, expected
 
 

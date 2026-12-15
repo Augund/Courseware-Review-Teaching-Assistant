@@ -1,4 +1,4 @@
-"""storage 包：Supabase Storage（私有桶）访问。"""
+"""storage package: Supabase Storage (private bucket) access."""
 
 from storage.file_storage import FileStorage, get_storage  # noqa: F401
 

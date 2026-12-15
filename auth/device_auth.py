@@ -1,9 +1,9 @@
-"""设备绑定与身份解析。
+"""Device binding and identity resolution.
 
-核心原则：
-  * owner_id 只由服务端从设备 Token 解析得到，绝不接受前端传入。
-  * 绑定装新设备必须提供 Owner Key；之后的日常访问只认设备 Token。
-  * 撤销后立刻失效（每次请求都查 revoked_at），其他设备不受影响。
+Core principles:
+  * owner_id is resolved only server-side from the device Token and is never accepted from the front end.
+  * Binding a new device must provide the Owner Key; afterwards, day-to-day access uses only the device Token.
+  * Revocation takes effect immediately (revoked_at is checked on every request); other devices are unaffected.
 """
 
 from __future__ import annotations
@@ -35,12 +35,12 @@ from database.supabase_client import ConflictError, ValidationError
 
 logger = logging.getLogger(__name__)
 
-#: 设备活跃时间的最小更新间隔（避免每次 rerun 都写库）
+#: Minimum interval between device last-seen updates (avoids writing to the DB on every rerun)
 LAST_SEEN_THROTTLE = timedelta(minutes=2)
 
 
 # ---------------------------------------------------------------------------
-# 绑定
+# Binding
 # ---------------------------------------------------------------------------
 def bind_device(
     owner_key: str,
@@ -48,27 +48,27 @@ def bind_device(
     *,
     user_agent: str | None = None,
 ) -> BindResult:
-    """用 Owner Key 绑定一台新设备。
+    """Bind a new device using the Owner Key.
 
-    成功返回的 device_token 只会出现这一次，调用方必须立刻写入浏览器凭证。
+    The device_token returned on success appears only this once; the caller must write it to the browser credential immediately.
     """
     key = (owner_key or "").strip()
     if not key:
-        raise InvalidOwnerKeyError("请输入 Owner Key")
+        raise InvalidOwnerKeyError("Please enter the Owner Key")
     if not looks_like_owner_key(key):
-        # 格式不对也走统一错误，避免泄露"什么样的 Key 才合法"
-        raise InvalidOwnerKeyError("Owner Key 不正确")
+        # A bad format yields the same error, avoiding leaking "what makes a Key valid"
+        raise InvalidOwnerKeyError("The Owner Key is incorrect")
 
     device_name = (device_name or "").strip()
     if not device_name:
-        raise ValidationError("请填写设备名称")
+        raise ValidationError("Please enter a device name")
     if len(device_name) > devices.DEVICE_NAME_MAX:
-        raise ValidationError(f"设备名称不能超过 {devices.DEVICE_NAME_MAX} 个字符")
+        raise ValidationError(f"The device name cannot exceed {devices.DEVICE_NAME_MAX} characters")
 
     owner = verify_owner_key(key)
     if owner is None:
-        logger.warning("绑定失败：Owner Key 不匹配（%s）", mask_secret(key))
-        raise InvalidOwnerKeyError("Owner Key 不正确")
+        logger.warning("Binding failed: Owner Key mismatch (%s)", mask_secret(key))
+        raise InvalidOwnerKeyError("The Owner Key is incorrect")
 
     token = generate_device_token()
     token_hash = hash_token(token)
@@ -81,7 +81,7 @@ def bind_device(
             user_agent=user_agent,
         )
     except ConflictError:
-        # 256 位随机串碰撞概率可忽略，但按"重试一次"处理更稳妥
+        # A collision of 256-bit random strings is negligible, but retrying once is safer
         token = generate_device_token()
         device = devices.create_device(
             owner_id=owner["owner_id"],
@@ -91,7 +91,7 @@ def bind_device(
         )
 
     logger.info(
-        "设备已绑定：owner=%s device=%s name=%r token=%s",
+        "Device bound: owner=%s device=%s name=%r token=%s",
         owner["owner_id"],
         device["id"],
         device_name,
@@ -106,31 +106,31 @@ def bind_device(
 
 
 # ---------------------------------------------------------------------------
-# 验证
+# Verification
 # ---------------------------------------------------------------------------
 def verify_device(device_token: str, *, touch: bool = True) -> OwnerContext:
-    """校验设备 Token，返回认证上下文。
+    """Verify the device Token and return the auth context.
 
-    失败时抛异常（而不是返回 None），让调用方能区分
-    「没有 Token」「Token 无效」「设备已撤销」三种情况。
+    Raises on failure (rather than returning None) so callers can distinguish
+    "no Token", "invalid Token", and "device revoked".
     """
     token = (device_token or "").strip()
     if not token or not looks_like_device_token(token):
-        raise InvalidDeviceTokenError("设备凭证格式无效")
+        raise InvalidDeviceTokenError("The device credential format is invalid")
 
     row = devices.get_device_by_token_hash(hash_token(token))
     if row is None:
-        raise InvalidDeviceTokenError("设备凭证无效")
+        raise InvalidDeviceTokenError("The device credential is invalid")
 
     if row.get("revoked_at"):
-        logger.info("已撤销的设备尝试访问：%s", row.get("id"))
-        raise DeviceRevokedError("该设备已被撤销，请使用 Owner Key 重新绑定")
+        logger.info("Revoked device attempted access: %s", row.get("id"))
+        raise DeviceRevokedError("This device has been revoked; please re-bind with the Owner Key")
 
     if touch and _should_touch(row.get("last_seen_at")):
         try:
             devices.update_last_seen(row["id"])
-        except Exception as exc:  # noqa: BLE001 - 活跃时间更新失败不应阻断访问
-            logger.warning("更新 last_seen_at 失败：%s", exc)
+        except Exception as exc:  # noqa: BLE001 - a failed activity update must not block access
+            logger.warning("Failed to update last_seen_at: %s", exc)
 
     return OwnerContext(
         owner_id=row["owner_id"],
@@ -140,7 +140,7 @@ def verify_device(device_token: str, *, touch: bool = True) -> OwnerContext:
 
 
 def _should_touch(last_seen_at: Any) -> bool:
-    """距离上次记录超过阈值才写库。"""
+    """Only write to the DB when more than the threshold has passed since the last record."""
     if not last_seen_at:
         return True
     try:
@@ -157,13 +157,13 @@ def _should_touch(last_seen_at: Any) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 当前身份
+# Current identity
 # ---------------------------------------------------------------------------
 def get_current_owner() -> OwnerContext | None:
-    """从浏览器凭证解析当前身份；未绑定/已撤销返回 None。
+    """Resolve the current identity from the browser credential; returns None if unbound/revoked.
 
-    注意：这个函数每次脚本运行都会被调用，所以不做跨用户缓存，
-    避免流式应用里不同访客互相串号。
+    Note: this function runs on every script execution, so it does not cache across users,
+    avoiding users of a streaming app getting each other's identity.
     """
     token, source = cookie_manager.read_token_with_source()
     if not token:
@@ -174,33 +174,33 @@ def get_current_owner() -> OwnerContext | None:
         _remember_auth_error(str(exc))
         return None
 
-    # 如果这次是靠 URL 参数进来的，但 Cookie 其实已经写好（例如换过浏览器、
-    # 或用户把链接发给自己），把地址栏里的 Token 清掉，减少泄露面。
+    # If this request came in via the URL parameter but the Cookie is actually already set (e.g. switched browsers,
+    # or the user sent themselves the link), remove the Token from the address bar to reduce exposure.
     if source == "query" and cookie_manager.cookie_present():
         cookie_manager.remove_query_token()
     return ctx
 
 
 def require_owner() -> OwnerContext:
-    """要求已认证，否则抛 AuthRequiredError。"""
+    """Require authentication; raises AuthRequiredError otherwise."""
     ctx = get_current_owner()
     if ctx is None:
-        raise AuthRequiredError("当前设备未绑定，请先输入 Owner Key")
+        raise AuthRequiredError("The current device is not bound; please enter the Owner Key first")
     return ctx
 
 
 def _remember_auth_error(message: str) -> None:
-    """把失败原因暂存到 session_state，供 UI 提示（不影响安全）。"""
+    """Temporarily store the failure reason in session_state for the UI (does not affect security)."""
     try:
         import streamlit as st
 
         st.session_state["auth_error"] = message
-    except Exception:  # noqa: BLE001 - 非 Streamlit 环境忽略
+    except Exception:  # noqa: BLE001 - ignore outside Streamlit
         pass
 
 
 def pop_auth_error() -> str | None:
-    """取出并清除上一次的认证错误提示。"""
+    """Take and clear the last authentication error message."""
     try:
         import streamlit as st
 
@@ -210,39 +210,39 @@ def pop_auth_error() -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# 设备管理
+# Device management
 # ---------------------------------------------------------------------------
 def get_bound_devices(ctx: OwnerContext, *, include_revoked: bool = True) -> list[dict[str, Any]]:
-    """列出当前 Owner 的设备（已剔除 Token 哈希）。"""
+    """List the current Owner's devices (Token hashes are stripped)."""
     _ensure_authenticated(ctx)
     rows = devices.list_devices(ctx.owner_id, include_revoked=include_revoked)
     return [devices.public_device_view(row) for row in rows]
 
 
 def revoke_device(ctx: OwnerContext, device_id: str) -> dict[str, Any]:
-    """撤销指定设备。撤销后该设备的 Token 立即失效。"""
+    """Revoke the given device. Its Token becomes invalid immediately."""
     _ensure_authenticated(ctx)
     row = devices.revoke_device(device_id, ctx.owner_id)
-    logger.info("设备已撤销：owner=%s device=%s", ctx.owner_id, device_id)
+    logger.info("Device revoked: owner=%s device=%s", ctx.owner_id, device_id)
     _cancel_bind_tickets(ctx.owner_id, device_id)
     return devices.public_device_view(row)
 
 
 def _cancel_bind_tickets(owner_id: str, device_id: str) -> None:
-    """撤销设备时，把它发起的扫码绑定票据一并作废。
+    """When revoking a device, also invalidate the QR binding tickets it initiated.
 
-    失败只记日志：不能因为清理票据失败而让“撤销设备”看起来没生效。
+    Failures are only logged: a ticket cleanup failure must not make "revoke device" look like it did not take effect.
     """
     try:
         from services.device_binding_service import on_device_revoked
 
         on_device_revoked(owner_id, device_id)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("作废该设备的扫码绑定票据失败：%s", exc)
+        logger.warning("Failed to invalidate the device's QR binding tickets: %s", exc)
 
 
 def unbind_current_device(ctx: OwnerContext) -> bool:
-    """主动解绑当前设备（相当于退出登录）。"""
+    """Actively unbind the current device (equivalent to logging out)."""
     _ensure_authenticated(ctx)
     if not ctx.device_id:
         return False
@@ -253,20 +253,20 @@ def unbind_current_device(ctx: OwnerContext) -> bool:
 
 
 def regenerate_owner_key(ctx: OwnerContext) -> str:
-    """重新生成 Owner Key（受保护：必须是已认证设备发起）。"""
+    """Regenerate the Owner Key (protected: must be initiated by an authenticated device)."""
     _ensure_authenticated(ctx)
     new_key = rotate_owner_key(ctx.owner_id)
-    logger.info("Owner Key 已由设备 %s 触发轮换", ctx.device_id)
+    logger.info("Owner Key rotation triggered by device %s", ctx.device_id)
     return new_key
 
 
 def _ensure_authenticated(ctx: OwnerContext | None) -> None:
     if ctx is None or not ctx.authenticated:
-        raise AuthRequiredError("需要已认证的设备身份")
+        raise AuthRequiredError("A verified device identity is required")
 
 
 def get_device_detail(ctx: OwnerContext, device_id: str) -> dict[str, Any] | None:
-    """查看单台设备（含归属校验）。"""
+    """View a single device (with ownership check)."""
     _ensure_authenticated(ctx)
     row = devices.get_device(device_id, ctx.owner_id)
     return devices.public_device_view(row) if row else None

@@ -1,13 +1,13 @@
-"""第三阶段 · 批改老师测试（离线）。
+"""Phase 3 · Grading Teacher tests (offline).
 
-运行：python -m tests.test_grading_agent
+Run: python -m tests.test_grading_agent
 
-覆盖：
-  测试 7  选择题/判断题/填空题的规则批改
-  测试 8  简答题批改
-  测试 9  简答题部分得分
-  测试 10 百分制换算（原始总分 50）
-  测试 11 薄弱知识点识别
+Coverage:
+  Test 7  Rule-based grading of multiple-choice / true-false / fill-in-the-blank
+  Test 8  Short-answer grading
+  Test 9  Short-answer partial credit
+  Test 10 100-point conversion (raw total 50)
+  Test 11 Weak knowledge point identification
 """
 
 from __future__ import annotations
@@ -43,33 +43,33 @@ from tests.harness import Harness  # noqa: E402
 
 
 def main() -> int:
-    h = Harness("第三阶段 · 批改老师")
+    h = Harness("Phase 3 · Grading Teacher")
 
-    # 准备：真实 Examiner + 假 runner，得到 public/internal
+    # Setup: real Examiner + fake runner to get public/internal
     outline = OutlineTeacher(runner=outline_runner).generate(SAMPLE_TEXT)
     exam = Examiner(runner=exam_runner).generate(outline)
     public, internal = exam.public, exam.internal
     grader = GradingTeacher(runner=make_grading_runner(awarded=6.0, status="partial"))
 
     # ------------------------------------------------------------------
-    h.section("[测试 7] 客观题规则批改")
+    h.section("[Test 7] Objective question rule-based grading")
     q1 = public.questions[0]
     i1 = internal.by_id("q1")
 
     h.assert_that(
-        "选择题选对字母 → 满分",
+        "Multiple choice: correct letter → full marks",
         lambda: _eq(grade_multiple_choice(q1, i1, "D").awarded_marks, 10.0),
     )
     h.assert_that(
-        "选择题写选项原文 → 满分",
+        "Multiple choice: option text written out → full marks",
         lambda: _eq(grade_multiple_choice(q1, i1, "编译").awarded_marks, 10.0),
     )
     h.assert_that(
-        "选择题写「A. 就绪」形式 → 判错",
+        "Multiple choice: written as 'A. 就绪' form → marked wrong",
         lambda: _eq(grade_multiple_choice(q1, i1, "A. 就绪").awarded_marks, 0.0),
     )
     h.assert_that(
-        "选择题选错 → 0 分",
+        "Multiple choice: wrong answer → 0 marks",
         lambda: _eq(grade_multiple_choice(q1, i1, "A").awarded_marks, 0.0),
     )
 
@@ -77,15 +77,15 @@ def main() -> int:
     i3 = internal.by_id("q3")
     for answer in ("对", "正确", "True", "√", "T"):
         h.check(
-            f"判断题接受 {answer!r}",
+            f"True/False accepts {answer!r}",
             lambda answer=answer: _eq(grade_true_false(q3, i3, answer).awarded_marks, 10.0),
         )
     h.assert_that(
-        "判断题答错 → 0 分",
+        "True/False: wrong answer → 0 marks",
         lambda: _eq(grade_true_false(q3, i3, "错").awarded_marks, 0.0),
     )
     h.assert_that(
-        "判断题无法识别 → 0 分且给出说明",
+        "True/False: unrecognized answer → 0 marks with an explanation",
         lambda: _gt(len(grade_true_false(q3, i3, "不知道").explanation), 5),
     )
 
@@ -93,149 +93,149 @@ def main() -> int:
     i4 = internal.by_id("q4")
     for answer in ("时间片轮转", " 时间片轮转 ", "Round Robin", "RR"):
         h.check(
-            f"填空题接受 {answer!r}",
+            f"Fill-in-the-blank accepts {answer!r}",
             lambda answer=answer: _eq(grade_fill_in_blank(q4, i4, answer).awarded_marks, 10.0),
         )
     h.assert_that(
-        "填空题答错 → 0 分",
+        "Fill-in-the-blank: wrong answer → 0 marks",
         lambda: _eq(grade_fill_in_blank(q4, i4, "先来先服务").awarded_marks, 0.0),
     )
 
     # ------------------------------------------------------------------
-    h.section("[测试 8/9] 简答题批改与部分得分")
+    h.section("[Tests 8/9] Short-answer grading and partial credit")
     report = h.check(
-        "grade() 完成整卷批改",
+        "grade() grades the whole paper",
         lambda: grader.grade(public, internal, SAMPLE_ANSWERS, outline=outline),
     )
     if report is None:
         return h.summary()
 
     q5_grade = _grade_of(report, "q5")
-    h.assert_that("简答题得 6 分（部分分）", lambda: _eq(q5_grade.awarded_marks, 6.0))
+    h.assert_that("Short answer gets 6 marks (partial)", lambda: _eq(q5_grade.awarded_marks, 6.0))
     h.assert_that(
-        "简答题状态为 partial",
+        "Short-answer status is partial",
         lambda: _eq(q5_grade.grading_status, GradingStatus.PARTIAL),
     )
     h.assert_that(
-        "简答题有得分依据",
+        "Short answer has a score basis",
         lambda: _gt(len(q5_grade.score_basis or ""), 5),
     )
     h.assert_that(
-        "简答题有错误解释",
+        "Short answer has an explanation of mistakes",
         lambda: _gt(len(q5_grade.explanation), 5),
     )
     h.assert_that(
-        "批改来源标记为 llm",
+        "Grading source is marked llm",
         lambda: _eq(report.graded_by["q5"], "llm"),
     )
     h.assert_that(
-        "客观题标记为 rule",
+        "Objective question is marked rule",
         lambda: _eq(report.graded_by["q1"], "rule"),
     )
 
-    # 简答题满分上限被钳制
+    # Short-answer over-full marks are clamped
     greedy = GradingTeacher(runner=lambda d, e: json.dumps(
         {"awarded_marks": 99, "grading_status": "correct", "explanation": "x", "score_basis": "y"}
     ))
     greedy_report = greedy.grade(public, internal, SAMPLE_ANSWERS)
     h.assert_that(
-        "模型给的超满分被钳制到满分",
+        "Model over-award is clamped to full marks",
         lambda: _eq(_grade_of(greedy_report, "q5").awarded_marks, 10.0),
     )
 
-    # 模型批改失败时的兜底
+    # Fallback when model grading fails
     broken = GradingTeacher(runner=lambda d, e: "不是 JSON")
     broken_report = broken.grade(public, internal, SAMPLE_ANSWERS)
     h.assert_that(
-        "批改失败时记 0 分并提示人工复核",
+        "On grading failure, marks 0 and suggests manual review",
         lambda: _eq(_grade_of(broken_report, "q5").awarded_marks, 0.0),
     )
     h.assert_that(
-        "批改失败有 llm_failed 标记",
+        "Grading failure is marked llm_failed",
         lambda: _eq(broken_report.graded_by["q5"], "llm_failed"),
     )
 
     # ------------------------------------------------------------------
-    h.section("[测试 10] 百分制换算")
-    h.assert_that("原始总分为 50", lambda: _eq(report.raw_total, 50.0))
+    h.section("[Test 10] 100-point conversion")
+    h.assert_that("Raw total is 50", lambda: _eq(report.raw_total, 50.0))
     # q1=10, q2=0, q3=10, q4=10, q5=6
-    h.assert_that("实际得分为 36", lambda: _eq(report.awarded_total, 36.0))
-    h.assert_that("百分制分数为 72", lambda: _eq(report.percent_score, 72.0))
+    h.assert_that("Awarded total is 36", lambda: _eq(report.awarded_total, 36.0))
+    h.assert_that("Percent score is 72", lambda: _eq(report.percent_score, 72.0))
     h.assert_that(
-        "percent_of 计算正确",
+        "percent_of computes correctly",
         lambda: _eq(percent_of(36, 50), 72.0),
     )
-    h.assert_that("percent_of 处理除零", lambda: _eq(percent_of(0, 0), 0.0))
-    h.assert_that("percent_of 封顶 100", lambda: _eq(percent_of(200, 100), 100.0))
+    h.assert_that("percent_of handles division by zero", lambda: _eq(percent_of(0, 0), 0.0))
+    h.assert_that("percent_of caps at 100", lambda: _eq(percent_of(200, 100), 100.0))
 
-    # 不同满分也能正确换算
+    # Works for different full-mark totals too
     h.assert_that(
-        "10 分制的 7 分折算 70",
+        "7 out of 10 converts to 70",
         lambda: _eq(percent_of(7, 10), 70.0),
     )
     h.assert_that(
-        "33 分制的 11 分折算 33.33",
+        "11 out of 33 converts to 33.33",
         lambda: _eq(percent_of(11, 33), 33.33),
     )
 
     # ------------------------------------------------------------------
-    h.section("[测试 11] 薄弱知识点识别")
+    h.section("[Test 11] Weak knowledge point identification")
     weak_names = [w.knowledge_point for w in report.weak_points]
     h.assert_that(
-        "「进程与线程的区别」被识别为薄弱点",
+        "'进程与线程的区别' is identified as a weak point",
         lambda: _contains(weak_names, "进程与线程的区别"),
     )
     h.assert_that(
-        "全对的「进程状态」不算薄弱点",
+        "Fully correct '进程状态' is not a weak point",
         lambda: _not_contains(weak_names, "进程状态"),
     )
     h.assert_that(
-        "全对的「时间片轮转」不算薄弱点",
+        "Fully correct '时间片轮转' is not a weak point",
         lambda: _not_contains(weak_names, "时间片轮转"),
     )
     weak = next(w for w in report.weak_points if w.knowledge_point == "进程与线程的区别")
-    # 该知识点共 3 题（q2 选择题 10 + q3 判断 10 + q5 简答 10 = 30 分），得 0+10+6=16
-    h.assert_that("薄弱点得分率为 16/30", lambda: _eq(weak.mastery, 0.5333))
-    h.assert_that("薄弱点丢了 14 分", lambda: _eq(weak.lost_marks, 14.0))
+    # This knowledge point has 3 questions (q2 multiple choice 10 + q3 true/false 10 + q5 short answer 10 = 30 marks), awarded 0+10+6=16
+    h.assert_that("Weak point score ratio is 16/30", lambda: _eq(weak.mastery, 0.5333))
+    h.assert_that("Weak point lost 14 marks", lambda: _eq(weak.lost_marks, 14.0))
 
     h.assert_that(
-        "生成了复习建议",
+        "Generated study recommendations",
         lambda: _gt(len(report.recommendations), 0),
     )
     h.assert_that(
-        "建议包含薄弱知识点",
+        "Recommendations include the weak knowledge point",
         lambda: _contains([r.knowledge_point for r in report.recommendations], "进程与线程的区别"),
     )
 
     # ------------------------------------------------------------------
-    h.section("[附加] 未作答与归一化")
+    h.section("[Additional] Unanswered and normalization")
     h.assert_that(
-        "未作答记为 0 分",
+        "Unanswered counts as 0 marks",
         lambda: _eq(grader.grade(public, internal, {}).awarded_total, 0.0),
     )
     h.assert_that(
-        "未作答状态为 unanswered",
+        "Unanswered status is unanswered",
         lambda: _eq(
             grader.grade(public, internal, {}).grades[0].grading_status,
             GradingStatus.UNANSWERED,
         ),
     )
     h.assert_that(
-        "normalize 处理全角与空白",
+        "normalize handles full-width characters and whitespace",
         lambda: _eq(normalize("（Ａ. 就绪） "), "a就绪"),
     )
 
     # ------------------------------------------------------------------
     if os.environ.get("RUN_LIVE_LLM") == "1":
-        h.section("[可选] 真实模型批改")
+        h.section("[optional] Real model grading")
         live = GradingTeacher()
         live_report = h.check(
-            "真实批改简答题",
+            "Grade short answers with a real model",
             lambda: live.grade(public, internal, SAMPLE_ANSWERS, outline=outline),
         )
         if live_report is not None:
             h.assert_that(
-                "真实批改百分制在 0-100 之间",
+                "Real grading percent score is between 0 and 100",
                 lambda: _between(live_report.percent_score, 0, 100),
             )
 
@@ -247,27 +247,27 @@ def _grade_of(report, question_id: str):
     for grade in report.grades:
         if grade.question_id == question_id:
             return grade
-    raise AssertionError(f"找不到题目 {question_id} 的批改结果")
+    raise AssertionError(f"Could not find the grading result for question {question_id}")
 
 
 def _eq(actual, expected) -> None:
-    assert actual == expected, f"期望 {expected!r}，实际 {actual!r}"
+    assert actual == expected, f"Expected {expected!r}, got {actual!r}"
 
 
 def _gt(actual, expected) -> None:
-    assert actual > expected, f"期望 > {expected}，实际 {actual}"
+    assert actual > expected, f"Expected > {expected}, got {actual}"
 
 
 def _contains(items, value) -> None:
-    assert value in items, f"{value!r} 不在 {items} 中"
+    assert value in items, f"{value!r} is not in {items}"
 
 
 def _not_contains(items, value) -> None:
-    assert value not in items, f"{value!r} 不应该出现在 {items} 中"
+    assert value not in items, f"{value!r} should not appear in {items}"
 
 
 def _between(value, low, high) -> None:
-    assert low <= value <= high, f"{value} 不在 [{low}, {high}]"
+    assert low <= value <= high, f"{value} is not in [{low}, {high}]"
 
 
 if __name__ == "__main__":

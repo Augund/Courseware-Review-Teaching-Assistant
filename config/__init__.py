@@ -1,1 +1,1 @@
-"""config 包：集中管理运行期配置。"""
+"""config package: centralized runtime configuration."""

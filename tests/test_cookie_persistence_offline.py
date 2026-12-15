@@ -1,14 +1,14 @@
-"""浏览器凭证持久化（Cookie / 链接模式）离线测试。
+"""Browser credential persistence (Cookie / link mode) offline tests.
 
-运行：python -m tests.test_cookie_persistence_offline
+Run: python -m tests.test_cookie_persistence_offline
 
-背景：Streamlit Community Cloud 会把应用页嵌在跨站 iframe（第三方上下文）里，
-Chrome 会拦截第三方 Cookie 与存储，导致 `document.cookie` 写入静默失败。
-本测试用“模拟浏览器”的假对象覆盖：
-  * Cookie 被拦截时，绑定后仍能通过 URL 参数进入应用（不再卡在绑定页）；
-  * Cookie 可用时优先使用 Cookie，并清掉地址栏里的 Token；
-  * cookie_is_verified() 能区分 生效 / 被拦截 / 无待验证；
-  * 地址栏 Token 的清理逻辑（Cookie 可用时）。
+Background: Streamlit Community Cloud embeds the app page in a cross-site iframe (a third-party context),
+and Chrome blocks third-party Cookies and storage, so `document.cookie` writes fail silently.
+This test uses a fake "simulated browser" to cover:
+  * When the Cookie is blocked, binding still enters the app via the URL parameter (no longer stuck on the binding page);
+  * When the Cookie works, it is preferred and the Token is removed from the address bar;
+  * cookie_is_verified() distinguishes verified / blocked / nothing pending;
+  * Address-bar Token cleanup logic (when the Cookie works).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from tests.harness import Harness  # noqa: E402
 
 
 class FakeBrowser:
-    """模拟浏览器：cookies / query 各自一个 dict；可配置是否拦截 Cookie。"""
+    """Simulated browser: cookies / query each a dict; whether Cookies are blocked is configurable."""
 
     def __init__(self, *, cookie_blocked: bool = False) -> None:
         self.cookie_blocked = cookie_blocked
@@ -32,7 +32,7 @@ class FakeBrowser:
         self.query: dict[str, str] = {}
         self.runtime = True
 
-    # -- 被测试的模块通过这些钩子访问“浏览器” --------------------------
+    # -- the module under test accesses the "browser" through these hooks --
     def from_cookies(self, name: str) -> str | None:
         return None if self.cookie_blocked else self.cookies.get(name)
 
@@ -41,7 +41,7 @@ class FakeBrowser:
 
     def write_cookie(self, token: str, max_age_seconds: int) -> None:
         if self.cookie_blocked:
-            return  # 浏览器静默拒绝
+            return  # the browser silently refuses
         self.cookies[cm.get_settings().auth_cookie_name] = token
 
     def write_query(self, token: str) -> None:
@@ -49,7 +49,7 @@ class FakeBrowser:
 
 
 def _install(monkeypatch: dict, browser: FakeBrowser) -> None:
-    """把 FakeBrowser 挂到 cookie_manager 上（保存原始值以便还原）。"""
+    """Attach FakeBrowser to cookie_manager (saving original values for restore)."""
     name = cm.get_settings().auth_cookie_name
     monkeypatch["_runtime_available"] = cm._runtime_available
     monkeypatch["_from_cookies"] = cm._from_cookies
@@ -63,7 +63,7 @@ def _install(monkeypatch: dict, browser: FakeBrowser) -> None:
     cm._from_query = browser.from_query
     cm._write_cookie = browser.write_cookie
     cm._write_query = browser.write_query
-    cm._run_js = lambda js: None  # 不真的注入 JS
+    cm._run_js = lambda js: None  # do not actually inject JS
 
 
 def _restore(monkeypatch: dict) -> None:
@@ -72,55 +72,55 @@ def _restore(monkeypatch: dict) -> None:
 
 
 def main() -> int:
-    h = Harness("浏览器凭证持久化（Cookie / 链接模式）离线")
+    h = Harness("Browser credential persistence (Cookie / link mode) offline")
 
     # ==================================================================
-    h.section("[A1] Cookie 被拦截（Streamlit Cloud 第三方上下文）")
+    h.section("[A1] Cookie blocked (Streamlit Cloud third-party context)")
     browser = FakeBrowser(cookie_blocked=True)
     saved: dict = {}
     _install(saved, browser)
     try:
-        # 绑定成功后：MODE_BOTH 必须把 token 放进 URL，否则进不去应用
+        # After a successful bind: MODE_BOTH must put the token in the URL, otherwise the app cannot be entered
         cm.persist_token("dt_abc", mode=cm.MODE_BOTH)
         h.assert_that(
-            "Cookie 被拦截时 URL 参数仍然写入",
+            "URL parameter is still written when the Cookie is blocked",
             lambda: _truthy(browser.query.get("cr_agent_dt")),
         )
         token, source = cm.read_token_with_source()
-        h.assert_that("能从 URL 读回 Token", lambda: _eq(token, "dt_abc"))
-        h.assert_that("来源标记为 query", lambda: _eq(source, "query"))
-        h.assert_that("cookie_present() 为 False", lambda: _eq(cm.cookie_present(), False))
+        h.assert_that("Token can be read back from the URL", lambda: _eq(token, "dt_abc"))
+        h.assert_that("Source is marked query", lambda: _eq(source, "query"))
+        h.assert_that("cookie_present() is False", lambda: _eq(cm.cookie_present(), False))
 
-        # cookie_is_verified：写入了但没生效 → False
+        # cookie_is_verified: written but did not take effect → False
         cm._remember_cookie_probe("dt_abc")
-        h.assert_that("验证结果为 False", lambda: _eq(cm.cookie_is_verified(), False))
-        h.assert_that("验证后清掉待验证标记", lambda: _eq(cm.cookie_is_verified(), None))
+        h.assert_that("Verification result is False", lambda: _eq(cm.cookie_is_verified(), False))
+        h.assert_that("Pending marker is cleared after verification", lambda: _eq(cm.cookie_is_verified(), None))
 
-        # 自动降级路径：地址栏里已经有 token，不会卡在绑定页
+        # Auto-downgrade path: the token is already in the address bar, so no getting stuck on the binding page
         h.assert_that(
-            "read_token() 返回地址栏里的 Token（可进入聊天页）",
+            "read_token() returns the Token from the address bar (can enter chat)",
             lambda: _eq(cm.read_token(), "dt_abc"),
         )
     finally:
         _restore(saved)
 
     # ==================================================================
-    h.section("[A2] Cookie 可用（本机 / 支持的浏览器）")
+    h.section("[A2] Cookie available (local / supporting browser)")
     browser = FakeBrowser(cookie_blocked=False)
     saved = {}
     _install(saved, browser)
     try:
         cm.persist_token("dt_xyz", mode=cm.MODE_BOTH)
         token, source = cm.read_token_with_source()
-        h.assert_that("Cookie 可用时优先 Cookie", lambda: _eq(source, "cookie"))
-        h.assert_that("Token 正确", lambda: _eq(token, "dt_xyz"))
-        h.assert_that("cookie_present() 为 True", lambda: _eq(cm.cookie_present(), True))
+        h.assert_that("Cookie is preferred when available", lambda: _eq(source, "cookie"))
+        h.assert_that("Token is correct", lambda: _eq(token, "dt_xyz"))
+        h.assert_that("cookie_present() is True", lambda: _eq(cm.cookie_present(), True))
 
         cm._remember_cookie_probe("dt_xyz")
-        h.assert_that("验证结果为 True", lambda: _eq(cm.cookie_is_verified(), True))
+        h.assert_that("Verification result is True", lambda: _eq(cm.cookie_is_verified(), True))
 
-        # Cookie 可用时清掉地址栏里的 Token
-        # remove_query_token() 直接操作 st.query_params，这里用假实现验证调用契约
+        # Remove the Token from the address bar when the Cookie works
+        # remove_query_token() touches st.query_params directly; a fake implementation checks the call contract
         original_remove = cm.remove_query_token
         removed: list[bool] = []
 
@@ -133,57 +133,57 @@ def main() -> int:
             cm.remove_query_token()
         finally:
             cm.remove_query_token = original_remove
-        h.assert_that("remove_query_token 被调用", lambda: _eq(removed, [True]))
+        h.assert_that("remove_query_token is called", lambda: _eq(removed, [True]))
         h.assert_that(
-            "清理后地址栏不再有 Token",
+            "Address bar no longer has the Token after cleanup",
             lambda: _eq(browser.query.get("cr_agent_dt"), None),
         )
         h.assert_that(
-            "清理后仍能靠 Cookie 读取",
+            "Still readable via the Cookie after cleanup",
             lambda: _eq(cm.read_token(), "dt_xyz"),
         )
     finally:
         _restore(saved)
 
     # ==================================================================
-    h.section("[A3] 没有待验证写入时 verify 返回 None")
+    h.section("[A3] verify returns None when nothing is pending")
     browser = FakeBrowser()
     saved = {}
     _install(saved, browser)
     try:
-        h.assert_that("无待验证返回 None", lambda: _eq(cm.cookie_is_verified(), None))
+        h.assert_that("Returns None when nothing is pending", lambda: _eq(cm.cookie_is_verified(), None))
 
-        # 只写 Cookie 模式（失败时 URL 该为空 → 需要用户手动点链接模式）
+        # Cookie-only mode (when it fails the URL should stay empty → the user must manually click link mode)
         browser.cookie_blocked = True
         cm.persist_token("dt_only_cookie", mode=cm.MODE_COOKIE)
         h.assert_that(
-            "纯 Cookie 模式失败时 URL 仍为空",
+            "URL stays empty when Cookie-only mode fails",
             lambda: _eq(browser.query.get("cr_agent_dt"), None),
         )
         h.assert_that(
-            "此时 read_token 为 None",
+            "read_token is None then",
             lambda: _eq(cm.read_token(), None),
         )
     finally:
         _restore(saved)
 
     # ==================================================================
-    h.section("[A4] 常量与导出")
-    h.assert_that("MODE_BOTH 常量存在", lambda: _eq(cm.MODE_BOTH, "both"))
-    h.assert_that("cookie_is_verified 在导出列表中", lambda: _eq("cookie_is_verified" in cm.__all__, True))
-    h.assert_that("cookie_present 在导出列表中", lambda: _eq("cookie_present" in cm.__all__, True))
-    h.assert_that("remove_query_token 在导出列表中", lambda: _eq("remove_query_token" in cm.__all__, True))
-    h.assert_that("read_token_with_source 在导出列表中", lambda: _eq("read_token_with_source" in cm.__all__, True))
+    h.section("[A4] Constants and exports")
+    h.assert_that("MODE_BOTH constant exists", lambda: _eq(cm.MODE_BOTH, "both"))
+    h.assert_that("cookie_is_verified is in the export list", lambda: _eq("cookie_is_verified" in cm.__all__, True))
+    h.assert_that("cookie_present is in the export list", lambda: _eq("cookie_present" in cm.__all__, True))
+    h.assert_that("remove_query_token is in the export list", lambda: _eq("remove_query_token" in cm.__all__, True))
+    h.assert_that("read_token_with_source is in the export list", lambda: _eq("read_token_with_source" in cm.__all__, True))
 
     return h.summary()
 
 
 def _truthy(value) -> None:
-    assert value, f"期望非空，实际 {value!r}"
+    assert value, f"Expected a truthy value, got {value!r}"
 
 
 def _eq(actual, expected) -> None:
-    assert actual == expected, f"期望 {expected!r}，实际 {actual!r}"
+    assert actual == expected, f"Expected {expected!r}, got {actual!r}"
 
 
 if __name__ == "__main__":

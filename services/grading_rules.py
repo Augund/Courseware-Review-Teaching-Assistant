@@ -1,9 +1,9 @@
-"""客观题（选择题 / 判断题 / 填空题）的确定性评分规则。
+"""Deterministic grading rules for objective questions (multiple-choice / true-false / fill-in-the-blank).
 
-设计原则：
-  * 这三类题有明确答案，**不使用模型打分**，避免分数漂移与幻觉。
-  * 答案比较前做归一化：全角转半角、去标点、去多余空白、大小写不敏感。
-  * 选择题同时支持"选项字母"（A/B/C/D）与"选项原文"两种作答方式。
+Design principles:
+  * These three question types have definite answers; **the model is not used for scoring**, avoiding score drift and hallucination.
+  * Answers are normalized before comparison: full-width to half-width, punctuation removed, extra whitespace removed, case-insensitive.
+  * Multiple-choice supports both "option letter" (A/B/C/D) and "option text" as answers.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ _FALSE_WORDS = {"错", "错误", "false", "f", "no", "n", "否", "×", "x", "不
 
 @dataclass(frozen=True)
 class ObjectiveGrade:
-    """客观题批改结果。"""
+    """Grading result for an objective question."""
 
     correct: bool
     awarded_marks: float
@@ -36,7 +36,7 @@ class ObjectiveGrade:
 
 
 def normalize(text: str) -> str:
-    """归一化文本用于比较。"""
+    """Normalize text for comparison."""
     if text is None:
         return ""
     value = unicodedata.normalize("NFKC", str(text)).strip().lower()
@@ -46,7 +46,7 @@ def normalize(text: str) -> str:
 
 
 def _strip_option_prefix(text: str) -> tuple[str, str | None]:
-    """把 "A. 进程" 拆成 ("进程", "A")；无前缀则返回 (原文, None)。"""
+    """Split "A. Process" into ("Process", "A"); without a prefix returns (original, None)."""
     match = _OPTION_PREFIX_RE.match(text or "")
     if not match:
         return (text or "").strip(), None
@@ -76,13 +76,13 @@ def grade_multiple_choice(
     options = question.options or []
     user_clean, user_letter = _strip_option_prefix(user_answer)
 
-    # 标准答案可能写成 "A"、"A. 进程" 或 "进程"
+    # The standard answer may be written as "A", "A. Process", or "Process"
     std_clean, std_letter = _strip_option_prefix(internal.standard_answer)
     std_candidates: set[str] = {normalize(std_clean), normalize(internal.standard_answer)}
     accepted = {normalize(a) for a in internal.accepted_answers}
 
     if std_letter is None and std_clean:
-        # 若标准答案是选项原文，反查字母
+        # If the standard answer is the option text, look up its letter
         for index, option in enumerate(options):
             text, _ = _strip_option_prefix(option)
             if normalize(text) == normalize(std_clean):
@@ -97,7 +97,7 @@ def grade_multiple_choice(
     if not correct and std_letter and user_letter:
         correct = std_letter == user_letter
     if not correct and std_letter:
-        # 用户可能只写了选项原文
+        # The user may have written only the option text
         for index, option in enumerate(options):
             if _option_letter(index) == std_letter:
                 text, _ = _strip_option_prefix(option)
@@ -106,11 +106,11 @@ def grade_multiple_choice(
                     break
 
     if correct:
-        return ObjectiveGrade(True, question.marks, "答案正确。")
+        return ObjectiveGrade(True, question.marks, "Answer correct.")
     return ObjectiveGrade(
         False,
         0.0,
-        f"答案错误。标准答案是 {internal.standard_answer}，你选择的是 {user_answer or '（未作答）'}。",
+        f"Answer incorrect. The standard answer is {internal.standard_answer}; you chose {user_answer or '(Unanswered)'}.",
     )
 
 
@@ -129,24 +129,24 @@ def grade_true_false(
         return ObjectiveGrade(
             False,
             0.0,
-            f"无法识别你的判断「{user_answer}」。标准答案为「{internal.standard_answer}」。",
+            f"Could not recognize your answer '{user_answer}'. The standard answer is '{internal.standard_answer}'.",
         )
     if expected is None:
-        # 标准答案本身不规范时退化为文本比较
+        # When the standard answer itself is non-standard, fall back to text comparison
         expected = normalize(internal.standard_answer)
         actual_text = normalize(user_answer)
         if actual_text == expected:
-            return ObjectiveGrade(True, question.marks, "答案正确。")
+            return ObjectiveGrade(True, question.marks, "Answer correct.")
         return ObjectiveGrade(
-            False, 0.0, f"答案错误。标准答案为「{internal.standard_answer}」。"
+            False, 0.0, f"Answer incorrect. The standard answer is '{internal.standard_answer}'."
         )
 
     if actual == expected:
-        return ObjectiveGrade(True, question.marks, "判断正确。")
+        return ObjectiveGrade(True, question.marks, "Answer correct.")
     return ObjectiveGrade(
         False,
         0.0,
-        f"判断错误。标准答案为「{internal.standard_answer}」，你的判断是「{user_answer}」。",
+        f"Answer incorrect. The standard answer is '{internal.standard_answer}'; your answer is '{user_answer}'.",
     )
 
 
@@ -156,7 +156,7 @@ def grade_fill_in_blank(
     user_answer: str,
 ) -> ObjectiveGrade:
     candidates: list[str] = [internal.standard_answer, *internal.accepted_answers]
-    # 标准答案可能用 / 或 ；分隔多个空
+    # The standard answer may separate multiple blanks with / or ;
     expanded: list[str] = []
     for candidate in candidates:
         for part in re.split(r"[/|；;]", candidate):
@@ -167,22 +167,22 @@ def grade_fill_in_blank(
     user_norm = normalize(user_answer)
 
     if not user_norm:
-        return ObjectiveGrade(False, 0.0, f"未作答。参考答案：{internal.standard_answer}")
+        return ObjectiveGrade(False, 0.0, f"Unanswered. Reference answer: {internal.standard_answer}")
 
     correct = user_norm in normalized_answers
     if not correct:
-        # 多个空时按顺序拆分比较
+        # With multiple blanks, split in order and compare
         user_parts = [p for p in re.split(r"[,，、/|；;]+", user_answer) if normalize(p)]
         correct = bool(user_parts) and all(
             normalize(part) in normalized_answers for part in user_parts
         )
 
     if correct:
-        return ObjectiveGrade(True, question.marks, "填空正确。")
+        return ObjectiveGrade(True, question.marks, "Answer correct.")
     return ObjectiveGrade(
         False,
         0.0,
-        f"填空错误。你的答案「{user_answer}」，参考答案「{internal.standard_answer}」。",
+        f"Answer incorrect. Your answer: '{user_answer}'; reference answer: '{internal.standard_answer}'.",
     )
 
 
@@ -191,14 +191,14 @@ def grade_objective(
     internal: ExamQuestionInternal,
     user_answer: str,
 ) -> ObjectiveGrade:
-    """按题型分派客观题评分。"""
+    """Dispatch objective grading by question type."""
     if question.question_type is QuestionType.MULTIPLE_CHOICE:
         return grade_multiple_choice(question, internal, user_answer)
     if question.question_type is QuestionType.TRUE_FALSE:
         return grade_true_false(question, internal, user_answer)
     if question.question_type is QuestionType.FILL_IN_BLANK:
         return grade_fill_in_blank(question, internal, user_answer)
-    raise ValueError(f"grade_objective 不接受题型 {question.question_type}")
+    raise ValueError(f"grade_objective does not accept question type {question.question_type}")
 
 
 def is_objective(question_type: QuestionType) -> bool:

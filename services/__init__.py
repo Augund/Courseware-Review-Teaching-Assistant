@@ -1,1 +1,1 @@
-"""services 包：与 LLM 无关的业务逻辑（评分规则、建议、流程编排）。"""
+"""services package: LLM-independent business logic (grading rules, recommendations, flow orchestration)."""

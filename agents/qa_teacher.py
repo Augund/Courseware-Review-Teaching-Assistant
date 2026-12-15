@@ -1,7 +1,8 @@
-"""答疑老师（Course Tutor）：聊天里继续追问课件内容。
+"""Course Tutor: follow-up questions about the courseware in chat.
 
-这是第四阶段新增的最小 Agent，只做"基于课件的问答"，不参与大纲/出题/批改。
-输出是 Markdown 正文（不是 JSON），因为直接展示给学生看。
+This is the minimal Agent added in Phase 4; it only does "courseware-grounded Q&A" and does not
+participate in outlining / exam generation / grading. It outputs Markdown text (not JSON)
+because it is shown directly to the student.
 """
 
 from __future__ import annotations
@@ -17,15 +18,15 @@ logger = logging.getLogger(__name__)
 Runner = Callable[[str, str], str]
 
 ROLE = "Course Tutor"
-GOAL = "基于给定课件，用清晰的中文解答学生的追问，不编造课件以外的内容。"
+GOAL = "Answer students' follow-up questions clearly in English based on the given courseware, without inventing content beyond it."
 BACKSTORY = (
-    "你是一位耐心的课程助教，擅长把抽象概念讲清楚，"
-    "并且会明确区分『课件里写的』和『补充说明』。"
+    "You are a patient course teaching assistant, skilled at explaining abstract concepts clearly, "
+    "and you clearly distinguish between 'what the courseware says' and 'supplementary notes'."
 )
 
 
 class QATeacher:
-    """课件答疑。"""
+    """Courseware Q&A."""
 
     def __init__(self, runner: Runner | None = None) -> None:
         self._runner = runner
@@ -44,13 +45,13 @@ class QATeacher:
     ) -> str:
         question = (question or "").strip()
         if not question:
-            raise ValueError("问题不能为空")
+            raise ValueError("The question must not be empty")
 
         description, expected = build_qa_prompt(question, course_text, history=history)
         text = str(self._get_runner()(description, expected)).strip()
         if not text:
-            raise RuntimeError("答疑老师返回了空内容")
-        # 去掉模型偶尔加的代码块包裹
+            raise RuntimeError("The course tutor returned an empty response")
+        # Strip code-fence wrapping the model occasionally adds
         if text.startswith("```") and text.endswith("```"):
             lines = text.splitlines()
             if len(lines) >= 2:

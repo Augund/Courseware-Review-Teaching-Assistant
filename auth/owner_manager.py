@@ -1,10 +1,10 @@
-"""Owner 初始化与 Owner Key 管理。
+"""Owner initialization and Owner Key management.
 
-流程：
-  * 首次启动（owners 表为空）：生成 UUID 形式的 owner_id + 随机 Owner Key，
-    明文 Key 只返回一次，数据库只存哈希。
-  * 绑定新设备：用户输入 Owner Key → 服务端按哈希定位 owner。
-  * 轮换 Key：必须由一台已认证设备发起（见 auth.device_auth.regenerate_owner_key）。
+Flow:
+  * First startup (owners table empty): generate a UUID owner_id + a random Owner Key,
+    the plaintext Key is returned once and only its hash is stored in the database.
+  * Binding a new device: the user enters the Owner Key → the server locates the owner by hash.
+  * Rotating the Key: must be initiated by an authenticated device (see auth.device_auth.regenerate_owner_key).
 """
 
 from __future__ import annotations
@@ -39,25 +39,25 @@ OWNER_TABLE = "owners"
 
 
 # ---------------------------------------------------------------------------
-# 查询
+# Queries
 # ---------------------------------------------------------------------------
 def count_owners() -> int:
-    """当前系统中 Owner 数量（本项目预期为 1）。"""
-    rows = fetch_rows(OWNER_TABLE, {}, "统计 owner 数量", columns="id", limit=200)
+    """Number of Owners in the system (expected to be 1 for this project)."""
+    rows = fetch_rows(OWNER_TABLE, {}, "count owners", columns="id", limit=200)
     return len(rows)
 
 
 def get_owner(owner_id: str) -> dict[str, Any] | None:
     owner_id = require_text(owner_id, "owner_id", max_len=128)
-    return fetch_one(OWNER_TABLE, {"owner_id": owner_id}, "查询 owner")
+    return fetch_one(OWNER_TABLE, {"owner_id": owner_id}, "query owner")
 
 
 def get_single_owner() -> dict[str, Any] | None:
-    """取系统中唯一的 Owner（个人应用场景）。"""
+    """Get the single Owner in the system (personal app scenario)."""
     rows = fetch_rows(
         OWNER_TABLE,
         {},
-        "查询 owner",
+        "query owner",
         order_by="created_at",
         descending=False,
         limit=2,
@@ -65,23 +65,23 @@ def get_single_owner() -> dict[str, Any] | None:
     if not rows:
         return None
     if len(rows) > 1:
-        logger.warning("owners 表存在 %d 条记录，get_single_owner() 返回最早的一条", len(rows))
+        logger.warning("owners table has %d rows; get_single_owner() returns the earliest", len(rows))
     return rows[0]
 
 
 def get_owner_by_key(owner_key: str) -> dict[str, Any] | None:
-    """按 Owner Key 定位 Owner。Key 不对则返回 None。"""
+    """Locate an Owner by Owner Key. Returns None if the Key is wrong."""
     if not looks_like_owner_key(owner_key):
         return None
     return fetch_one(
         OWNER_TABLE,
         {"owner_key_hash": hash_token(owner_key)},
-        "按 Owner Key 查询 owner",
+        "query owner by Owner Key",
     )
 
 
 def verify_owner_key(owner_key: str) -> dict[str, Any] | None:
-    """校验 Owner Key，成功返回 owner 行。"""
+    """Verify the Owner Key; returns the owner row on success."""
     return get_owner_by_key(owner_key)
 
 
@@ -90,16 +90,16 @@ def has_owner_key(owner: dict[str, Any] | None) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 创建与轮换
+# Creation and rotation
 # ---------------------------------------------------------------------------
 def create_owner(owner_key: str | None = None) -> tuple[dict[str, Any], str]:
-    """创建 Owner，返回 (owner 行, 明文 Owner Key)。
+    """Create an Owner and return (owner row, plaintext Owner Key).
 
-    明文 Key 不落库，调用方必须只展示一次。
+    The plaintext Key is never stored; callers must display it only once.
     """
     key = owner_key or generate_owner_key()
     if not looks_like_owner_key(key):
-        raise ValidationError("Owner Key 格式非法，应以 ok_ 开头且长度足够")
+        raise ValidationError("Invalid Owner Key format; it must start with ok_ and be long enough")
 
     payload = {
         "owner_id": str(uuid.uuid4()),
@@ -107,51 +107,51 @@ def create_owner(owner_key: str | None = None) -> tuple[dict[str, Any], str]:
         "owner_key_created_at": utc_now_iso(),
         "last_seen_at": utc_now_iso(),
     }
-    owner = insert_row(OWNER_TABLE, payload, "创建 owner（含 Owner Key）")
-    logger.info("已创建 owner %s，Owner Key=%s", owner["owner_id"], mask_secret(key))
+    owner = insert_row(OWNER_TABLE, payload, "create owner (with Owner Key)")
+    logger.info("Created owner %s, Owner Key=%s", owner["owner_id"], mask_secret(key))
     return owner, key
 
 
 def set_owner_key(owner_id: str, owner_key: str | None = None) -> tuple[dict[str, Any], str]:
-    """为已存在的 owner 设置/重置 Owner Key（初始化与测试用）。"""
+    """Set/reset the Owner Key for an existing owner (for initialization and tests)."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     key = owner_key or generate_owner_key()
     if not looks_like_owner_key(key):
-        raise ValidationError("Owner Key 格式非法")
+        raise ValidationError("Invalid Owner Key format")
 
     rows = update_rows(
         OWNER_TABLE,
         {"owner_key_hash": hash_token(key), "owner_key_created_at": utc_now_iso()},
         {"owner_id": owner_id},
-        "设置 Owner Key",
+        "set Owner Key",
     )
     if not rows:
-        raise NotFoundError(f"owner 不存在：{owner_id}")
+        raise NotFoundError(f"owner does not exist: {owner_id}")
     return rows[0], key
 
 
 def rotate_owner_key(owner_id: str) -> str:
-    """生成全新 Owner Key 并立即生效，返回明文（只展示一次）。
+    """Generate a brand-new Owner Key that takes effect immediately, returning the plaintext (shown once).
 
-    旧 Key 立刻失效；已绑定设备不受影响（它们用设备 Token 认证）。
+    The old Key becomes invalid immediately; already-bound devices are unaffected (they authenticate with their device Token).
     """
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     _, key = set_owner_key(owner_id)
-    logger.info("owner %s 的 Owner Key 已轮换：%s", owner_id, mask_secret(key))
+    logger.info("Owner Key for owner %s rotated: %s", owner_id, mask_secret(key))
     return key
 
 
 def bootstrap_owner(bootstrap_key: str | None = None) -> dict[str, Any] | None:
-    """首次启动初始化。
+    """First-startup initialization.
 
-    * 已有 Owner → 返回 None（不重复创建）。
-    * 若配置了 AUTH_BOOTSTRAP_KEY，必须先提供正确口令，防止"第一个访客成为 Owner"。
+    * An Owner already exists → return None (do not create duplicates).
+    * If AUTH_BOOTSTRAP_KEY is configured, the correct passphrase is required, preventing "the first visitor becomes the Owner".
     """
     expected = get_settings().auth_bootstrap_key
     if expected:
         provided = (bootstrap_key or "").strip()
         if not provided or not constant_time_equals(provided, expected):
-            raise ValidationError("初始化口令不正确，拒绝创建 Owner")
+            raise ValidationError("Incorrect initialization passphrase; refusing to create an Owner")
 
     if count_owners() > 0:
         return None
@@ -159,8 +159,8 @@ def bootstrap_owner(bootstrap_key: str | None = None) -> dict[str, Any] | None:
     try:
         owner, key = create_owner()
     except ConflictError:
-        # 并发初始化：另一个请求已经建好，视为已完成
-        logger.info("Owner 已被并发请求创建，跳过初始化")
+        # Concurrent initialization: another request already created it; treat as done
+        logger.info("Owner was created by a concurrent request; skipping initialization")
         return None
     return {"owner": owner, "owner_key": key}
 

@@ -1,9 +1,10 @@
-"""答题界面。
+"""Quiz answering UI.
 
-关键约束：
-  * 只使用 ExamQuestionPublic（公开卷），这里拿不到标准答案与评分规则。
-  * 用 st.form 批量提交，避免每改一个输入框就 rerun。
-  * 提交前必须勾选确认；提交按钮只在表单内出现一次，天然防连点。
+Key constraints:
+  * Uses only ExamQuestionPublic (public paper); standard answers and grading rubrics are not available here.
+  * Batch submission via st.form, avoiding a rerun on every input change.
+  * A confirmation checkbox is required before submitting; the submit button appears only once inside the form,
+    which naturally prevents double clicks.
 """
 
 from __future__ import annotations
@@ -20,17 +21,17 @@ def render_quiz(
     review_id: str,
     total_marks: float,
 ) -> dict[str, str] | None:
-    """渲染试卷；用户确认提交后返回 {question_id: answer}。"""
-    st.subheader("📝 测验")
-    st.caption(f"共 {len(questions)} 题 · 原始总分 {total_marks:g} 分")
+    """Render the quiz; returns {question_id: answer} after the user confirms submission."""
+    st.subheader("📝 Quiz")
+    st.caption(f"{len(questions)} questions · raw total {total_marks:g} pts")
 
     answers: dict[str, str] = {}
     with st.form(key=f"quiz_form_{review_id}", clear_on_submit=False):
         for index, question in enumerate(questions, start=1):
             with st.container(border=True):
                 st.markdown(
-                    f"**第 {index} 题** · `{question_type_label(question.question_type)}` "
-                    f"· {question.marks:g} 分"
+                    f"**Question {index}** · `{question_type_label(question.question_type)}` "
+                    f"· {question.marks:g} pts"
                 )
                 if question.chapter:
                     st.caption(f"{question.chapter}")
@@ -39,7 +40,7 @@ def render_quiz(
                 key = f"q_{review_id}_{question.question_id}"
                 if question.question_type is QuestionType.MULTIPLE_CHOICE:
                     answers[question.question_id] = st.radio(
-                        "选择答案",
+                        "Choose an answer",
                         options=question.options or [],
                         index=None,
                         key=key,
@@ -47,8 +48,8 @@ def render_quiz(
                     ) or ""
                 elif question.question_type is QuestionType.TRUE_FALSE:
                     answers[question.question_id] = st.radio(
-                        "判断",
-                        options=["对", "错"],
+                        "True/False",
+                        options=["True", "False"],
                         index=None,
                         horizontal=True,
                         key=key,
@@ -56,35 +57,35 @@ def render_quiz(
                     ) or ""
                 elif question.question_type is QuestionType.FILL_IN_BLANK:
                     answers[question.question_id] = st.text_input(
-                        "填空",
+                        "Fill in the blank",
                         key=key,
-                        placeholder="填写答案",
+                        placeholder="Enter your answer",
                         label_visibility="collapsed",
                     )
                 else:
                     answers[question.question_id] = st.text_area(
-                        "简答",
+                        "Short answer",
                         key=key,
                         height=120,
-                        placeholder="分点作答，写清楚关键词",
+                        placeholder="Answer in points; be clear about the key terms",
                         label_visibility="collapsed",
                     )
 
-        confirmed = st.checkbox("我确认提交答案", key=f"confirm_{review_id}")
+        confirmed = st.checkbox("I confirm submitting my answers", key=f"confirm_{review_id}")
         submitted = st.form_submit_button(
-            "✅ 提交并批改", type="primary", use_container_width=True
+            "✅ Submit and grade", type="primary", use_container_width=True
         )
 
     if not submitted:
         return None
 
     if not confirmed:
-        st.warning("请先勾选「我确认提交答案」")
+        st.warning("Please check 'I confirm submitting my answers' first")
         return None
 
     missing = [q.question_id for q in questions if not (answers.get(q.question_id) or "").strip()]
     if missing:
-        st.warning(f"还有 {len(missing)} 题未作答，未作答的题会记 0 分。")
+        st.warning(f"{len(missing)} questions are still unanswered; unanswered questions score 0.")
 
     return {qid: (value or "").strip() for qid, value in answers.items()}
 

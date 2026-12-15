@@ -1,13 +1,13 @@
-"""复习流程的可序列化状态。
+"""Serializable state of the review flow.
 
-这个模型是"浏览器刷新 / Cloud 重启不丢进度"的载体：
-  * 每次 Stage 推进后，整体序列化写入 Supabase（review_records.flow_state
-    与 flow_states.state 两处，前者供业务查询，后者供 CrewAI Flow 恢复）。
-  * 恢复时按 owner_id + session_id 读取，校验归属后再继续。
+This model is the carrier for "progress survives a browser refresh / Cloud restart":
+  * After each stage advance, the whole state is serialized into Supabase (review_records.flow_state
+    and flow_states.state; the former for business queries, the latter for CrewAI Flow recovery).
+  * Recovery reads by owner_id + session_id, verifies ownership, then continues.
 
-命名对齐第三阶段需求：owner_id / session_id / file_id / extracted_text /
+Naming aligned with the Phase 3 requirements: owner_id / session_id / file_id / extracted_text /
 course_outline / exam_settings / exam_questions / internal_exam_data /
-user_answers / grading_results / current_stage。
+user_answers / grading_results / current_stage.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from models.outline_models import CourseOutline
 
 
 class ReviewStage(str, Enum):
-    """流程阶段。与数据库 CHECK 约束保持一致。"""
+    """Flow stages. Kept in sync with the database CHECK constraint."""
 
     IDLE = "idle"
     OUTLINE = "outline"
@@ -41,7 +41,7 @@ class ReviewStage(str, Enum):
     FAILED = "failed"
 
 
-#: 允许"下一步"的阶段序列（用于断言流程不回退）
+#: Allowed "next step" stage sequence (used to assert the flow never goes backwards)
 STAGE_ORDER = [
     ReviewStage.IDLE,
     ReviewStage.OUTLINE,
@@ -55,25 +55,25 @@ STAGE_ORDER = [
 
 
 class ReviewFlowState(BaseModel):
-    """一次复习的完整状态快照。"""
+    """Complete state snapshot of one review."""
 
-    # CrewAI Flow 会给 state 注入 id 等字段，这里允许额外字段
+    # CrewAI Flow injects fields such as id into state; allow extra fields here
     model_config = ConfigDict(extra="allow")
 
-    # -- 身份与归属（恢复时用于权限校验）--------------------------------
-    #    默认空串：CrewAI 的 Flow[T] 会在构造时实例化 State，若这里是必填字段，
-    #    ReviewFlow() 会直接抛 ValidationError。真正的值在 flow.load() 里从
-    #    数据库填充，并会显式校验非空。
+    # -- identity and ownership (used for permission checks on recovery) ---
+    #    Default empty strings: CrewAI's Flow[T] instantiates State at construction, and if these
+    #    were required fields ReviewFlow() would raise ValidationError directly. The real values are
+    #    populated from the database in flow.load(), with an explicit non-empty check.
     owner_id: str = ""
     session_id: str = ""
     review_id: str | None = None
     file_id: str | None = None
 
-    # -- 课件 ------------------------------------------------------------
+    # -- courseware ------------------------------------------------------
     extracted_text: str = ""
     source_filename: str | None = None
 
-    # -- 阶段产物 --------------------------------------------------------
+    # -- stage artifacts -------------------------------------------------
     course_outline: CourseOutline | None = None
     exam_settings: ExamSettings = Field(default_factory=ExamSettings)
     public_exam: ExamPublicData | None = None
@@ -84,13 +84,13 @@ class ReviewFlowState(BaseModel):
     grading_results: GradingReport | None = None
     recommendations: list[StudyRecommendation] = Field(default_factory=list)
 
-    # -- 流程控制 --------------------------------------------------------
+    # -- flow control ----------------------------------------------------
     current_stage: ReviewStage = ReviewStage.IDLE
     attempt_no: int = 1
     outline_confirmed: bool = False
     error: str | None = None
 
-    # -- 便捷判定 --------------------------------------------------------
+    # -- convenience checks ----------------------------------------------
     @property
     def has_outline(self) -> bool:
         return self.course_outline is not None and not self.course_outline.is_empty()
@@ -104,7 +104,7 @@ class ReviewFlowState(BaseModel):
         return self.current_stage in {ReviewStage.COMPLETED, ReviewStage.FAILED}
 
     def next_action(self) -> str:
-        """给 UI/Flow 的下一步提示。"""
+        """Hint for the UI/Flow on the next action."""
         if self.error:
             return "failed"
         stage = self.current_stage
@@ -130,9 +130,9 @@ class ReviewFlowState(BaseModel):
     def unanswered_ids(self) -> list[str]:
         return [q.question_id for q in self.exam_questions if not self.answer_of(q.question_id)]
 
-    # -- 序列化 ----------------------------------------------------------
+    # -- serialization ---------------------------------------------------
     def to_record_payload(self) -> dict[str, Any]:
-        """映射到 review_records 的列（供 Repository 写入）。"""
+        """Map to review_records columns (for Repository writes)."""
         payload: dict[str, Any] = {
             "exam_settings": self.exam_settings.model_dump(mode="json"),
             "public_exam_data": self.public_exam.to_public_dict() if self.public_exam else {},
@@ -159,7 +159,7 @@ class ReviewFlowState(BaseModel):
             ]
             payload["total_score"] = report.percent_score
             payload["percent_score"] = report.percent_score
-            # 以 report 上的建议为准（recommend() 之后两者一致）
+            # Prefer the recommendations attached to the report (the two agree after recommend())
             payload["recommendations"] = [
                 r.model_dump(mode="json") for r in (report.recommendations or self.recommendations)
             ]

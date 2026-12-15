@@ -1,10 +1,10 @@
-"""第一阶段 · 数据库验收测试。
+"""Phase 1 · Database acceptance tests.
 
-运行：
+Run:
     python -m tests.test_database
 
-覆盖：连接、会话增删改查、消息读写、JSONB 复习记录、Owner 隔离。
-测试数据全部挂在随机 TEST_OWNER 下，结束时只清理自己的数据。
+Coverage: connection, session CRUD, message read/write, JSONB review records, Owner isolation.
+All test data hangs under a random TEST_OWNER, and only its own data is cleaned up at the end.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-if __package__ in (None, ""):  # 允许 python tests/test_database.py
+if __package__ in (None, ""):  # allow python tests/test_database.py
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config.settings import ConfigurationError, get_settings  # noqa: E402
@@ -33,7 +33,7 @@ OTHER_OWNER = f"other-owner-{uuid.uuid4().hex[:12]}"
 
 
 # ---------------------------------------------------------------------------
-# 测试小工具
+# Test helpers
 # ---------------------------------------------------------------------------
 def ok(name: str) -> None:
     RESULTS.append((name, True, ""))
@@ -46,10 +46,10 @@ def fail(name: str, detail: str) -> None:
 
 
 def check(name: str, fn: Callable[[], Any]) -> Any:
-    """执行一步，异常即失败并返回 None。"""
+    """Run one step; any exception marks it failed and returns None."""
     try:
         value = fn()
-    except Exception as exc:  # noqa: BLE001 - 测试里需要捕获一切
+    except Exception as exc:  # noqa: BLE001 - tests need to catch everything
         fail(name, f"{type(exc).__name__}: {exc}")
         return None
     ok(name)
@@ -57,23 +57,23 @@ def check(name: str, fn: Callable[[], Any]) -> Any:
 
 
 def expect_raises(name: str, fn: Callable[[], Any], exc_type: type[BaseException]) -> bool:
-    """期望抛出指定异常。"""
+    """Expect the given exception to be raised."""
     try:
         fn()
     except exc_type as exc:
-        ok(f"{name}（抛出 {type(exc).__name__}）")
+        ok(f"{name} (raised {type(exc).__name__})")
         return True
     except Exception as exc:  # noqa: BLE001
-        fail(name, f"抛出了非预期异常 {type(exc).__name__}: {exc}")
+        fail(name, f"raised an unexpected exception {type(exc).__name__}: {exc}")
         return False
-    fail(name, "预期抛异常，但正常返回了")
+    fail(name, "expected an exception, but it returned normally")
     return False
 
 
 def cleanup(owner_id: str) -> None:
-    """只清理本次测试产生的数据，不触碰任何真实记录。"""
+    """Clean up only the data produced by this test run, never touching real records."""
     client = get_supabase_client()
-    # 顺序：叶子表 -> 主表
+    # Order: leaf tables -> parent tables
     for table in (
         "review_records",
         "chat_messages",
@@ -85,163 +85,163 @@ def cleanup(owner_id: str) -> None:
         try:
             client.table(table).delete().eq("owner_id", owner_id).execute()
         except Exception as exc:  # noqa: BLE001
-            print(f"  [WARN] 清理 {table} 失败：{exc}")
+            print(f"  [WARN] failed to clean up {table}: {exc}")
 
 
 # ---------------------------------------------------------------------------
-# 主流程
+# Main flow
 # ---------------------------------------------------------------------------
 def main() -> int:
     print("=" * 68)
-    print("第一阶段 · 数据库验收测试")
-    print(f"测试 Owner：{TEST_OWNER}")
+    print("Phase 1 · Database acceptance tests")
+    print(f"Test Owner: {TEST_OWNER}")
     print("=" * 68)
 
-    # --- 0. 配置与连接 ---------------------------------------------------
-    print("\n[1/9] 配置与连接")
+    # --- 0. Configuration and connection ---------------------------------
+    print("\n[1/9] Configuration and connection")
     settings = get_settings()
     try:
         settings.assert_ready()
-        ok("配置完整（SUPABASE_URL / SUPABASE_KEY）")
+        ok("Configuration is complete (SUPABASE_URL / SUPABASE_KEY)")
     except ConfigurationError as exc:
-        fail("配置完整", str(exc))
+        fail("Configuration is complete", str(exc))
         return _summary()
 
     print(f"       url={settings.supabase_url}")
     print(f"       key_role={settings.key_role}")
     if not settings.is_server_key:
-        print("  [WARN] 当前不是 service_role 密钥，写操作大概率会被 RLS 拒绝")
+        print("  [WARN] not using a service_role key; writes will likely be rejected by RLS")
 
     client = check(
-        "Supabase 连接成功",
+        "Supabase connection succeeded",
         lambda: get_supabase_client().table("owners").select("id").limit(1).execute(),
     )
     if client is None:
-        print("\n  连接失败，后续测试跳过。请先执行 database/schema.sql 并检查密钥。")
+        print("\n  Connection failed; skipping the remaining tests. Run database/schema.sql first and check the key.")
         return _summary()
 
-    # --- 1. 准备 owner ---------------------------------------------------
+    # --- 1. Prepare owner ------------------------------------------------
     print("\n[2/9] Owner")
-    owner_row = check("创建测试 owner", lambda: owners.ensure_owner(TEST_OWNER))
+    owner_row = check("Create test owner", lambda: owners.ensure_owner(TEST_OWNER))
     if owner_row is None:
         return _summary()
-    check("ensure_owner() 幂等（重复调用不报错）", lambda: _assert_duplicate_blocked(TEST_OWNER))
+    check("ensure_owner() is idempotent (repeated calls do not error)", lambda: _assert_duplicate_blocked(TEST_OWNER))
 
-    # --- 2. 会话 ---------------------------------------------------------
-    print("\n[3/9] 复习会话")
+    # --- 2. Sessions -----------------------------------------------------
+    print("\n[3/9] Study sessions")
     session = check(
         "create_session()",
-        lambda: chat.create_session(TEST_OWNER, title="[TEST] 阶段一验收会话"),
+        lambda: chat.create_session(TEST_OWNER, title="[TEST] Phase 1 acceptance session"),
     )
     if session is None:
         cleanup(TEST_OWNER)
         return _summary()
 
-    sessions = check("get_sessions() 能读到新会话", lambda: chat.get_sessions(TEST_OWNER))
+    sessions = check("get_sessions() can read the new session", lambda: chat.get_sessions(TEST_OWNER))
     if sessions is not None:
         names = [s["id"] for s in sessions]
         if session["id"] in names:
-            ok("新会话出现在列表中")
+            ok("New session appears in the list")
         else:
-            fail("新会话出现在列表中", f"列表里没有 {session['id']}")
+            fail("New session appears in the list", f"{session['id']} is not in the list")
 
     updated = check(
-        "update_session() 修改标题与阶段",
+        "update_session() changes title and stage",
         lambda: chat.update_session(
-            session["id"], TEST_OWNER, title="[TEST] 已更新标题", current_stage="outline"
+            session["id"], TEST_OWNER, title="[TEST] Updated title", current_stage="outline"
         ),
     )
     if updated is not None:
-        if updated["title"] == "[TEST] 已更新标题" and updated["current_stage"] == "outline":
-            ok("更新结果正确")
+        if updated["title"] == "[TEST] Updated title" and updated["current_stage"] == "outline":
+            ok("Update result is correct")
         else:
-            fail("更新结果正确", f"实际：{updated}")
+            fail("Update result is correct", f"Actual: {updated}")
 
     get_one = check(
-        "get_session() 能按 id 读取", lambda: chat.get_session(session["id"], TEST_OWNER)
+        "get_session() can read by id", lambda: chat.get_session(session["id"], TEST_OWNER)
     )
     if get_one is None:
-        fail("get_session() 返回非空", "返回 None")
+        fail("get_session() returns non-null", "returned None")
 
-    # --- 3. Owner 隔离 ---------------------------------------------------
-    print("\n[4/9] Owner 隔离")
+    # --- 3. Owner isolation ----------------------------------------------
+    print("\n[4/9] Owner isolation")
     other = check(
-        "另一个 owner 读不到该会话",
+        "Another owner cannot read this session",
         lambda: chat.get_session(session["id"], OTHER_OWNER),
     )
     if other is None:
-        ok("隔离生效：他人 get_session() 返回 None")
+        ok("Isolation works: another owner sees get_session() return None")
     else:
-        fail("隔离生效", f"竟然读到了别人的会话：{other.get('id')}")
+        fail("Isolation works", f"read someone else's session: {other.get('id')}")
 
     check(
-        "另一个 owner 的会话列表为空",
+        "Another owner's session list is empty",
         lambda: _assert_empty(chat.get_sessions(OTHER_OWNER)),
     )
     check(
-        "update_session 禁止改 owner_id",
+        "update_session forbids changing owner_id",
         lambda: _assert_validation(
-            # 用 ** 展开，避免与位置参数 owner_id 冲突（否则先抛 TypeError）
+            # Expand with ** to avoid clashing with the positional owner_id argument (otherwise TypeError first)
             lambda: chat.update_session(session["id"], TEST_OWNER, **{"owner_id": "hacked"})
         ),
     )
 
-    # --- 4. 消息 ---------------------------------------------------------
-    print("\n[5/9] 聊天消息")
+    # --- 4. Messages -----------------------------------------------------
+    print("\n[5/9] Chat messages")
     msg1 = check(
-        "save_message() 保存 user 消息",
-        lambda: chat.save_message(TEST_OWNER, session["id"], "user", "第一章讲了什么？"),
+        "save_message() saves a user message",
+        lambda: chat.save_message(TEST_OWNER, session["id"], "user", "What is chapter 1 about?"),
     )
     msg2 = check(
-        "save_message() 保存 assistant 消息",
+        "save_message() saves an assistant message",
         lambda: chat.save_message(
-            TEST_OWNER, session["id"], "assistant", "第一章讲了进程调度。", "text"
+            TEST_OWNER, session["id"], "assistant", "Chapter 1 covered process scheduling.", "text"
         ),
     )
     if msg1 and msg2:
         messages = check(
-            "get_messages() 按时间正序返回",
+            "get_messages() returns in chronological order",
             lambda: chat.get_messages(session["id"], TEST_OWNER),
         )
         if messages is not None:
             if len(messages) >= 2 and messages[0]["role"] == "user":
-                ok(f"消息顺序正确（共 {len(messages)} 条）")
+                ok(f"Message order is correct ({len(messages)} messages)")
             else:
-                fail("消息顺序正确", f"实际 roles={[m['role'] for m in messages]}")
+                fail("Message order is correct", f"Actual roles={[m['role'] for m in messages]}")
 
     check(
-        "非法 role 被拒绝",
+        "An invalid role is rejected",
         lambda: _assert_validation(
             lambda: chat.save_message(TEST_OWNER, session["id"], "hacker", "x")
         ),
     )
     check(
-        "把消息写进他人会话被拒绝",
+        "Writing a message into another owner's session is rejected",
         lambda: _assert_not_found(
-            lambda: chat.save_message(OTHER_OWNER, session["id"], "user", "越权")
+            lambda: chat.save_message(OTHER_OWNER, session["id"], "user", "unauthorized")
         ),
     )
 
-    # --- 5. JSONB 复习记录 ----------------------------------------------
-    print("\n[6/9] JSONB 复习记录")
+    # --- 5. JSONB review records -----------------------------------------
+    print("\n[6/9] JSONB review records")
     outline = {
-        "title": "操作系统第一章",
+        "title": "Operating Systems Chapter 1",
         "knowledge_points": [
-            {"name": "进程与线程", "importance": "high"},
-            {"name": "调度算法", "importance": "medium"},
+            {"name": "Processes and Threads", "importance": "high"},
+            {"name": "Scheduling Algorithms", "importance": "medium"},
         ],
     }
     questions = [
-        {"id": "q1", "type": "single", "stem": "哪个不是进程状态？", "options": ["就绪", "运行", "阻塞", "编译"]}
+        {"id": "q1", "type": "single", "stem": "Which is not a process state?", "options": ["Ready", "Running", "Blocked", "Compiling"]}
     ]
-    answers = [{"id": "q1", "answer": "编译"}]
-    rubrics = [{"id": "q1", "points": 10, "criteria": "选对得 10 分"}]
-    user_answers = [{"id": "q1", "answer": "编译", "spent_seconds": 42}]
-    grading = [{"id": "q1", "score": 10, "feedback": "正确"}]
-    weak = ["调度算法"]
+    answers = [{"id": "q1", "answer": "Compiling"}]
+    rubrics = [{"id": "q1", "points": 10, "criteria": "10 marks for the correct option"}]
+    user_answers = [{"id": "q1", "answer": "Compiling", "spent_seconds": 42}]
+    grading = [{"id": "q1", "score": 10, "feedback": "Correct"}]
+    weak = ["Scheduling Algorithms"]
 
     record = check(
-        "save_review_record() 写入 JSONB",
+        "save_review_record() writes JSONB",
         lambda: review.save_review_record(
             TEST_OWNER,
             session["id"],
@@ -261,67 +261,67 @@ def main() -> int:
         return _summary()
 
     fetched = check(
-        "get_review_record() 读回记录",
+        "get_review_record() reads the record back",
         lambda: review.get_review_record(TEST_OWNER, review_id=record["id"]),
     )
     if fetched is not None:
         if fetched["course_outline"] == outline and fetched["weak_knowledge_points"] == weak:
-            ok("JSONB 内容无损（嵌套结构一致）")
+            ok("JSONB content is lossless (nested structure matches)")
         else:
-            fail("JSONB 内容无损", f"实际：{fetched.get('course_outline')}")
+            fail("JSONB content is lossless", f"Actual: {fetched.get('course_outline')}")
         if float(fetched["total_score"]) == 88.5:
-            ok("total_score 精度正确（numeric(6,2)）")
+            ok("total_score precision is correct (numeric(6,2))")
         else:
-            fail("total_score 精度正确", str(fetched["total_score"]))
+            fail("total_score precision is correct", str(fetched["total_score"]))
 
     updated_rec = check(
-        "update_review_record() 增量更新",
+        "update_review_record() increments the update",
         lambda: review.update_review_record(
             TEST_OWNER, record["id"], total_score=91.0, status="completed"
         ),
     )
     if updated_rec is not None:
         if float(updated_rec["total_score"]) == 91.0 and updated_rec["status"] == "completed":
-            ok("update 生效")
+            ok("Update took effect")
         else:
-            fail("update 生效", str(updated_rec))
+            fail("Update took effect", str(updated_rec))
 
     check(
-        "他人读不到该复习记录",
+        "Another owner cannot read this review record",
         lambda: _assert_none(
             review.get_review_record(OTHER_OWNER, review_id=record["id"])
         ),
     )
 
-    # --- 6. 软删除 -------------------------------------------------------
-    print("\n[7/9] 删除规则")
+    # --- 6. Soft delete ---------------------------------------------------
+    print("\n[7/9] Deletion rules")
     deleted = check(
-        "delete_session() 软删除",
+        "delete_session() soft-deletes",
         lambda: chat.delete_session(session["id"], TEST_OWNER),
     )
     if deleted:
         visible = check(
-            "软删除后默认列表不再包含",
+            "Default list no longer contains it after soft delete",
             lambda: chat.get_sessions(TEST_OWNER),
         )
         if visible is not None:
             if session["id"] not in [s["id"] for s in visible]:
-                ok("soft delete 从默认列表隐藏")
+                ok("Soft delete hides it from the default list")
             else:
-                fail("soft delete 从默认列表隐藏", "仍然可见")
+                fail("Soft delete hides it from the default list", "still visible")
         check(
-            "软删除后仍可显式读取",
+            "Still explicitly readable after soft delete",
             lambda: _assert_status(
                 chat.get_session(session["id"], TEST_OWNER, include_deleted=True),
                 "deleted",
             ),
         )
 
-    # --- 7. 清理 ---------------------------------------------------------
-    print("\n[8/9] 清理测试数据")
-    check("删除本次测试 owner 的全部数据", lambda: _cleanup_and_verify(TEST_OWNER))
+    # --- 7. Cleanup ------------------------------------------------------
+    print("\n[8/9] Clean up test data")
+    check("Delete all data for this test owner", lambda: _cleanup_and_verify(TEST_OWNER))
     check(
-        "确认测试会话已消失",
+        "Confirm the test session is gone",
         lambda: _assert_none(
             chat.get_session(session["id"], TEST_OWNER, include_deleted=True)
         ),
@@ -331,23 +331,23 @@ def main() -> int:
 
 
 # ---------------------------------------------------------------------------
-# 断言辅助
+# Assertion helpers
 # ---------------------------------------------------------------------------
 def _assert_duplicate_blocked(owner_id: str) -> None:
-    owners.ensure_owner(owner_id)  # 第二次应命中已存在分支，不应报错
+    owners.ensure_owner(owner_id)  # the second call should hit the exists branch and not error
 
 
 def _assert_empty(rows: list[dict[str, Any]]) -> None:
-    assert rows == [], f"期望空列表，实际 {len(rows)} 条"
+    assert rows == [], f"Expected an empty list, got {len(rows)} rows"
 
 
 def _assert_none(value: Any) -> None:
-    assert value is None, f"期望 None，实际 {value!r}"
+    assert value is None, f"Expected None, got {value!r}"
 
 
 def _assert_status(row: dict[str, Any] | None, expected: str) -> None:
-    assert row is not None, "期望有记录，实际 None"
-    assert row["status"] == expected, f"期望 status={expected}，实际 {row['status']}"
+    assert row is not None, "Expected a record, got None"
+    assert row["status"] == expected, f"Expected status={expected}, got {row['status']}"
 
 
 def _assert_validation(fn: Callable[[], Any]) -> None:
@@ -355,7 +355,7 @@ def _assert_validation(fn: Callable[[], Any]) -> None:
         fn()
     except ValidationError:
         return
-    raise AssertionError("期望 ValidationError，但未抛出")
+    raise AssertionError("Expected ValidationError, but none was raised")
 
 
 def _assert_not_found(fn: Callable[[], Any]) -> None:
@@ -365,17 +365,17 @@ def _assert_not_found(fn: Callable[[], Any]) -> None:
         fn()
     except NotFoundError:
         return
-    raise AssertionError("期望 NotFoundError，但未抛出")
+    raise AssertionError("Expected NotFoundError, but none was raised")
 
 
 def _cleanup_and_verify(owner_id: str) -> None:
     cleanup(owner_id)
     row = owners.get_owner(owner_id)
-    assert row is None, f"owner 未被清理：{row}"
+    assert row is None, f"owner was not cleaned up: {row}"
 
 
 # ---------------------------------------------------------------------------
-# 汇总
+# Summary
 # ---------------------------------------------------------------------------
 def _summary() -> int:
     total = len(RESULTS)
@@ -383,9 +383,9 @@ def _summary() -> int:
     failed = total - passed
 
     print("\n" + "=" * 68)
-    print(f"结果：{passed}/{total} 通过，{failed} 失败")
+    print(f"Result: {passed}/{total} passed, {failed} failed")
     if failed:
-        print("\n失败项：")
+        print("\nFailures:")
         for name, ok_, detail in RESULTS:
             if not ok_:
                 print(f"  - {name}: {detail}")
@@ -397,5 +397,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except RepositoryError as exc:
-        print(f"\n[FATAL] 数据库访问失败：{exc}")
+        print(f"\n[FATAL] Database access failed: {exc}")
         sys.exit(2)

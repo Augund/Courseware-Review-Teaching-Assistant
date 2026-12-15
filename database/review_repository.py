@@ -1,10 +1,10 @@
-"""review_records 表的访问：一次复习的完整产出。
+"""Data access for the review_records table: the full output of one review.
 
-所有结构化产物存 jsonb：
+All structured artifacts are stored as jsonb:
   course_outline / exam_questions / standard_answers / grading_rubrics /
   user_answers / grading_results / weak_knowledge_points
 
-第三阶段的 CrewAI Flow 会直接调用这里的 save/update，不需要改表结构。
+Phase 3's CrewAI Flow calls save/update here directly, with no table schema changes needed.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from database.supabase_client import (
 
 REVIEW_TABLE = "review_records"
 
-#: 允许写入的 jsonb 字段
+#: jsonb fields allowed to be written
 JSONB_FIELDS = (
     "course_outline",
     "exam_questions",
@@ -37,7 +37,7 @@ JSONB_FIELDS = (
     "user_answers",
     "grading_results",
     "weak_knowledge_points",
-    # 第三阶段新增（0003 迁移）
+    # Added in Phase 3 (0003 migration)
     "exam_settings",
     "public_exam_data",
     "internal_exam_data",
@@ -45,13 +45,13 @@ JSONB_FIELDS = (
     "flow_state",
 )
 
-#: 允许写入的标量字段
+#: scalar fields allowed to be written
 SCALAR_FIELDS = (
     "total_score",
     "status",
     "file_id",
     "session_id",
-    # 第三阶段新增
+    # Added in Phase 3
     "percent_score",
     "current_stage",
     "extracted_text",
@@ -71,19 +71,19 @@ REVIEW_STATUSES = {
 
 
 def _json_safe(value: Any, field: str) -> Any:
-    """确保能被 Postgres jsonb 接受，并且体积可控。"""
+    """Ensure the value is accepted by Postgres jsonb and its size is bounded."""
     if value is None:
         return None
     if not isinstance(value, (dict, list, str, int, float, bool)):
         raise ValidationError(
-            f"{field} 必须是 dict/list/标量，收到 {type(value).__name__}"
+            f"{field} must be dict/list/scalar; got {type(value).__name__}"
         )
     try:
         encoded = json.dumps(value, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
-        raise ValidationError(f"{field} 无法序列化为 JSON：{exc}") from exc
+        raise ValidationError(f"{field} cannot be serialized to JSON: {exc}") from exc
     if len(encoded) > 8 * 1024 * 1024:
-        raise ValidationError(f"{field} 序列化后超过 8MB，拒绝写入")
+        raise ValidationError(f"{field} exceeds 8MB after serialization; refusing to write")
     return value
 
 
@@ -93,16 +93,16 @@ def _validate_total_score(value: Any) -> float | None:
     try:
         score = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValidationError(f"total_score 必须是数字，收到 {value!r}") from exc
+        raise ValidationError(f"total_score must be a number; got {value!r}") from exc
     if score < 0:
-        raise ValidationError("total_score 不能为负数")
+        raise ValidationError("total_score must not be negative")
     return round(score, 2)
 
 
 def _validate_status(value: Any) -> str:
     status = require_text(value, "status", max_len=32)
     if status not in REVIEW_STATUSES:
-        raise ValidationError(f"status 不合法：{status!r}，允许：{sorted(REVIEW_STATUSES)}")
+        raise ValidationError(f"Invalid status: {status!r}; allowed: {sorted(REVIEW_STATUSES)}")
     return status
 
 
@@ -110,7 +110,7 @@ def _assert_session_owned(session_id: str | None, owner_id: str) -> None:
     if session_id is None:
         return
     if get_session(session_id, owner_id, include_deleted=True) is None:
-        raise NotFoundError(f"会话不存在或不属于该 owner：{session_id}")
+        raise NotFoundError(f"The session does not exist or does not belong to this owner: {session_id}")
 
 
 def save_review_record(
@@ -122,10 +122,10 @@ def save_review_record(
     total_score: float | None = None,
     **jsonb_fields: Any,
 ) -> dict[str, Any]:
-    """新建一条复习记录。
+    """Create a new review record.
 
-    jsonb 字段可传 course_outline=..., exam_questions=[...] 等；
-    未传的字段由数据库默认值填充，不会被写成 null。
+    jsonb fields can be passed as course_outline=..., exam_questions=[...], etc.;
+    omitted fields are filled by database defaults and are not written as null.
     """
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     payload: dict[str, Any] = {
@@ -147,13 +147,13 @@ def save_review_record(
     unknown = set(jsonb_fields) - set(JSONB_FIELDS)
     if unknown:
         raise ValidationError(
-            f"save_review_record 收到未知字段：{', '.join(sorted(unknown))}；"
-            f"可用 jsonb 字段：{', '.join(JSONB_FIELDS)}"
+            f"save_review_record received unknown fields: {', '.join(sorted(unknown))}; "
+            f"available jsonb fields: {', '.join(JSONB_FIELDS)}"
         )
     for field_name, value in jsonb_fields.items():
         payload[field_name] = _json_safe(value, field_name)
 
-    return insert_row(REVIEW_TABLE, payload, "保存复习记录")
+    return insert_row(REVIEW_TABLE, payload, "save review record")
 
 
 def get_review_record(
@@ -162,9 +162,9 @@ def get_review_record(
     review_id: str | None = None,
     session_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """取单条复习记录。
+    """Get a single review record.
 
-    优先按 review_id；否则按 session_id 取该会话最新的一条。
+    Prefers review_id; otherwise gets the latest one for the session_id.
     """
     owner_id = require_text(owner_id, "owner_id", max_len=128)
 
@@ -173,17 +173,17 @@ def get_review_record(
         return fetch_one(
             REVIEW_TABLE,
             {"id": review_id, "owner_id": owner_id},
-            "查询复习记录",
+            "query review record",
         )
 
     if session_id is None:
-        raise ValidationError("get_review_record 需要 review_id 或 session_id 之一")
+        raise ValidationError("get_review_record needs either review_id or session_id")
 
     session_id = require_uuid(session_id, "session_id")
     rows = fetch_rows(
         REVIEW_TABLE,
         {"session_id": session_id, "owner_id": owner_id},
-        "查询会话的复习记录",
+        "query the session's review record",
         order_by="created_at",
         descending=True,
         limit=1,
@@ -197,7 +197,7 @@ def list_review_records(
     session_id: str | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    """列出复习记录，用于历史列表页。"""
+    """List review records, for the history list page."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     match: dict[str, Any] = {"owner_id": owner_id}
     if session_id is not None:
@@ -205,7 +205,7 @@ def list_review_records(
     return fetch_rows(
         REVIEW_TABLE,
         match,
-        "列出复习记录",
+        "list review records",
         order_by="created_at",
         descending=True,
         limit=max(1, min(int(limit), 200)),
@@ -213,10 +213,10 @@ def list_review_records(
 
 
 def update_review_record(owner_id: str, review_id: str, **fields: Any) -> dict[str, Any]:
-    """增量更新复习记录（Flow 每推进一步就调用一次）。"""
+    """Incrementally update a review record (called once per Flow step)."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     review_id = require_uuid(review_id, "review_id")
-    payload = whitelist_fields(fields, UPDATABLE_FIELDS, "更新复习记录")
+    payload = whitelist_fields(fields, UPDATABLE_FIELDS, "update review record")
 
     for field_name in JSONB_FIELDS:
         if field_name in payload:
@@ -240,10 +240,10 @@ def update_review_record(owner_id: str, review_id: str, **fields: Any) -> dict[s
         REVIEW_TABLE,
         payload,
         {"id": review_id, "owner_id": owner_id},
-        "更新复习记录",
+        "update review record",
     )
     if not rows:
-        raise NotFoundError(f"复习记录不存在或不属于该 owner：{review_id}")
+        raise NotFoundError(f"The review record does not exist or does not belong to this owner: {review_id}")
     return rows[0]
 
 
@@ -254,10 +254,10 @@ def create_review(
     file_id: str | None = None,
     **fields: Any,
 ) -> dict[str, Any]:
-    """第三阶段入口：创建一条复习记录（支持 0003 迁移新增的全部字段）。
+    """Phase 3 entry point: create a review record (supports all fields added by the 0003 migration).
 
-    与第一阶段的 save_review_record 并存：那个函数保持原样不动（已通过测试），
-    这个函数面向 Flow，字段集更完整。
+    Coexists with Phase 1's save_review_record: that function is left untouched (already tested),
+    while this one targets the Flow and has a more complete field set.
     """
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     payload: dict[str, Any] = {"owner_id": owner_id}
@@ -269,7 +269,7 @@ def create_review(
     if file_id is not None:
         payload["file_id"] = require_uuid(file_id, "file_id")
 
-    cleaned = whitelist_fields(fields, UPDATABLE_FIELDS, "创建复习记录")
+    cleaned = whitelist_fields(fields, UPDATABLE_FIELDS, "create review record")
     for field_name in JSONB_FIELDS:
         if field_name in cleaned:
             cleaned[field_name] = _json_safe(cleaned[field_name], field_name)
@@ -281,7 +281,7 @@ def create_review(
         cleaned["current_stage"] = _validate_stage(cleaned["current_stage"])
     payload.update(cleaned)
 
-    return insert_row(REVIEW_TABLE, payload, "创建复习记录")
+    return insert_row(REVIEW_TABLE, payload, "create review record")
 
 
 def _validate_percent(value: Any) -> float | None:
@@ -290,13 +290,13 @@ def _validate_percent(value: Any) -> float | None:
     try:
         percent = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValidationError(f"percent_score 必须是数字，收到 {value!r}") from exc
+        raise ValidationError(f"percent_score must be a number; got {value!r}") from exc
     if percent < 0 or percent > 100:
-        raise ValidationError(f"percent_score 必须落在 0-100，收到 {percent}")
+        raise ValidationError(f"percent_score must be in 0-100; got {percent}")
     return round(percent, 2)
 
 
-#: 与 0003 迁移的 CHECK 约束保持一致
+#: Kept in sync with the CHECK constraint of the 0003 migration
 REVIEW_STAGES = {
     "idle",
     "outline",
@@ -314,26 +314,26 @@ def _validate_stage(value: Any) -> str:
     stage = require_text(value, "current_stage", max_len=32)
     if stage not in REVIEW_STAGES:
         raise ValidationError(
-            f"current_stage 不合法：{stage!r}，允许：{sorted(REVIEW_STAGES)}"
+            f"Invalid current_stage: {stage!r}; allowed: {sorted(REVIEW_STAGES)}"
         )
     return stage
 
 
 def delete_review_record(owner_id: str, review_id: str) -> bool:
-    """物理删除一条复习记录（测试清理用）。"""
+    """Physically delete a review record (for test cleanup)."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     review_id = require_uuid(review_id, "review_id")
     return delete_rows(
         REVIEW_TABLE,
         {"id": review_id, "owner_id": owner_id},
-        "删除复习记录",
+        "delete review record",
     ) > 0
 
 
 def attempt_summary(row: dict[str, Any]) -> dict[str, Any]:
-    """把复习记录压成「历史测验」列表项（只含展示字段）。
+    """Compress a review record into a "quiz history" list item (display fields only).
 
-    不返回任何题目内容或标准答案；UI 需要查看时再按 review_id 读取。
+    Returns no question content or standard answers; the UI reads by review_id when it needs to view them.
     """
     public_exam = row.get("public_exam_data") or {}
     questions = public_exam.get("questions") or row.get("exam_questions") or []

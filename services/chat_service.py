@@ -1,9 +1,9 @@
-"""会话与消息的服务层（UI 唯一入口）。
+"""Service layer for sessions and messages (the UI's only entry point).
 
-为什么还要这一层：
-  * UI 不应直接拼 repository 调用，也不应自己判断归属；
-  * 所有函数都过 `auth.guards`，保证 owner 隔离；
-  * 后续换存储实现只改这里。
+Why another layer:
+  * The UI should not assemble repository calls directly, nor decide ownership itself;
+  * Every function goes through `auth.guards`, ensuring owner isolation;
+  * Swapping the storage implementation later only requires changing this file.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 def list_sessions(ctx: OwnerContext, *, limit: int = 50) -> list[dict]:
-    """当前 Owner 的会话列表（已排除软删除）。"""
+    """Sessions of the current Owner (soft-deleted ones excluded)."""
     return chat_repository.get_sessions(ctx.owner_id, limit=limit)
 
 
@@ -28,7 +28,7 @@ def get_session(ctx: OwnerContext, session_id: str) -> dict:
 
 
 def create_session(ctx: OwnerContext, title: str | None = None) -> dict:
-    return chat_repository.create_session(ctx.owner_id, title=title or "新的复习会话")
+    return chat_repository.create_session(ctx.owner_id, title=title or "New study session")
 
 
 def rename_session(ctx: OwnerContext, session_id: str, title: str) -> dict:
@@ -42,7 +42,7 @@ def archive_session(ctx: OwnerContext, session_id: str) -> dict:
 
 
 def delete_session(ctx: OwnerContext, session_id: str) -> bool:
-    """删除会话（软删除，聊天记录可恢复）。"""
+    """Delete a session (soft delete; chat history can be restored)."""
     require_session(session_id, ctx)
     return chat_repository.delete_session(session_id, ctx.owner_id)
 
@@ -61,13 +61,13 @@ def add_message(
     content: str,
     message_type: str = "text",
 ) -> dict:
-    """追加一条聊天记录。
+    """Append a chat message.
 
-    空内容直接跳过（避免模型返回空串时污染历史）。
+    Empty content is skipped directly (avoids polluting history when the model returns an empty string).
     """
     content = (content or "").strip()
     if not content:
-        raise ValidationError("消息内容为空")
+        raise ValidationError("Message content is empty")
     require_session(session_id, ctx)
     return chat_repository.save_message(
         ctx.owner_id, session_id, role, content, message_type
@@ -81,11 +81,11 @@ def try_add_message(
     content: str,
     message_type: str = "text",
 ) -> dict | None:
-    """追加消息，但失败时只记日志（不阻断主流程）。"""
+    """Append a message, but only log on failure (does not block the main flow)."""
     try:
         return add_message(ctx, session_id, role, content, message_type)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("保存消息失败：%s", exc)
+        logger.warning("Failed to save message: %s", exc)
         return None
 
 

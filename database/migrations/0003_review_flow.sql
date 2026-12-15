@@ -1,14 +1,14 @@
 -- =============================================================================
--- 第三阶段增量迁移：复习流程状态与试卷数据
--- 文件：database/migrations/0003_review_flow.sql
--- 执行方式：Supabase Dashboard → SQL Editor → 整段粘贴 → Run
+-- Phase 3 incremental migration: review flow state and exam data
+-- File: database/migrations/0003_review_flow.sql
+-- How to run: Supabase Dashboard → SQL Editor → paste the whole block → Run
 --
--- 原则：只 ADD，不 DROP、不改已有列类型。可重复执行（幂等）。
+-- Principle: only ADD; never DROP or change the type of existing columns. Re-runnable (idempotent).
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 1. review_records：补充流程所需的 JSONB 字段
---    公开试卷与内部试卷分开存，标准答案不进入 public_exam_data。
+-- 1. review_records: add the JSONB fields the flow needs
+--    The public and internal exams are stored separately; standard answers never enter public_exam_data.
 -- -----------------------------------------------------------------------------
 alter table public.review_records
     add column if not exists exam_settings     jsonb not null default '{}'::jsonb,
@@ -20,11 +20,11 @@ alter table public.review_records
     add column if not exists extracted_text    text,
     add column if not exists flow_state        jsonb not null default '{}'::jsonb;
 
-comment on column public.review_records.public_exam_data   is '公开试卷：题目/选项/题型/分值，绝不含标准答案与评分规则。';
-comment on column public.review_records.internal_exam_data is '内部试卷：标准答案、评分规则，仅服务端使用。';
-comment on column public.review_records.flow_state         is 'ReviewFlowState 的完整快照，用于跨请求恢复流程。';
+comment on column public.review_records.public_exam_data   is 'Public exam: question/options/type/marks; never contains standard answers or grading rubrics.';
+comment on column public.review_records.internal_exam_data is 'Internal exam: standard answers and grading rubrics, server-side only.';
+comment on column public.review_records.flow_state         is 'Complete snapshot of ReviewFlowState, used to recover the flow across requests.';
 
--- 百分制分数范围约束
+-- Constraint on the range of the 100-point score
 do $$
 begin
     if not exists (
@@ -36,7 +36,7 @@ begin
     end if;
 end $$;
 
--- 阶段取值约束（新增阶段需要一次迁移，换来的是避免拼写错误污染状态）
+-- Constraint on allowed stage values (adding a stage needs a migration, which pays off by preventing typos from polluting state)
 do $$
 begin
     if not exists (
@@ -57,8 +57,8 @@ create index if not exists idx_review_records_owner_stage
 
 
 -- -----------------------------------------------------------------------------
--- 2. flow_states：CrewAI Flow 的状态持久化（替代默认的 SQLite）
---    Streamlit Community Cloud 的本地磁盘不可靠，必须落 Supabase。
+-- 2. flow_states: CrewAI Flow state persistence (replaces the default SQLite)
+--    The Streamlit Community Cloud local disk is unreliable, so it must be stored in Supabase.
 -- -----------------------------------------------------------------------------
 create table if not exists public.flow_states (
     id          uuid        primary key default gen_random_uuid(),
@@ -74,8 +74,8 @@ create table if not exists public.flow_states (
     updated_at  timestamptz not null default now()
 );
 
-comment on table  public.flow_states            is 'CrewAI Flow 状态快照。按 flow_uuid 唯一。';
-comment on column public.flow_states.method_name is '最后完成的 Flow 方法名，便于诊断恢复点。';
+comment on table  public.flow_states            is 'CrewAI Flow state snapshots. Unique by flow_uuid.';
+comment on column public.flow_states.method_name is 'Name of the last completed Flow method, to help diagnose recovery points.';
 
 create index if not exists idx_flow_states_owner
     on public.flow_states (owner_id);
@@ -89,7 +89,7 @@ create trigger trg_flow_states_updated_at
 
 
 -- -----------------------------------------------------------------------------
--- 3. 权限沿用前两阶段：service_role 专享
+-- 3. Privileges follow the previous phases: service_role only
 -- -----------------------------------------------------------------------------
 alter table public.flow_states enable row level security;
 revoke all on public.flow_states from anon, authenticated;
@@ -97,7 +97,7 @@ grant  all on public.flow_states to service_role;
 
 
 -- =============================================================================
--- 4. 自检查询（可忽略）
+-- 4. Self-check queries (can be ignored)
 -- =============================================================================
 -- select column_name, data_type from information_schema.columns
 --  where table_name = 'review_records' and column_name like '%exam%';

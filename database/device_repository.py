@@ -1,9 +1,9 @@
-"""devices 表访问：设备绑定记录。
+"""Data access for the devices table: device binding records.
 
-安全约定：
-  * 只存 device_token 的 sha256 哈希，绝不存明文。
-  * 查询一律带 owner_id（服务端用 service_role 会绕过 RLS）。
-  * 撤销设备是软删除（revoked_at），保留审计痕迹。
+Security conventions:
+  * Only the sha256 hash of device_token is stored, never the plaintext.
+  * Queries always include owner_id (the server's service_role bypasses RLS).
+  * Revoking a device is a soft delete (revoked_at), keeping an audit trail.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def _validate_device_name(device_name: str) -> str:
 def _validate_token_hash(token_hash: str) -> str:
     text = require_text(token_hash, "device_token_hash", max_len=64)
     if not is_hash(text):
-        raise ValidationError("device_token_hash 必须是 64 位小写 sha256 十六进制")
+        raise ValidationError("device_token_hash must be a 64-character lowercase sha256 hex digest")
     return text
 
 
@@ -53,7 +53,7 @@ def create_device(
     *,
     user_agent: str | None = None,
 ) -> dict[str, Any]:
-    """插入一条设备记录（owner 必须已存在）。"""
+    """Insert a device record (the owner must already exist)."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     payload: dict[str, Any] = {
         "owner_id": owner_id,
@@ -62,24 +62,24 @@ def create_device(
     }
     if user_agent:
         payload["user_agent"] = str(user_agent)[:500]
-    return insert_row(DEVICE_TABLE, payload, "创建设备记录")
+    return insert_row(DEVICE_TABLE, payload, "create device record")
 
 
 def get_device_by_token_hash(token_hash: str) -> dict[str, Any] | None:
-    """按 Token 哈希反查设备（登录态解析的唯一入口）。"""
+    """Look up a device by Token hash (the only entry point for resolving login state)."""
     return fetch_one(
         DEVICE_TABLE,
         {"device_token_hash": _validate_token_hash(token_hash)},
-        "按 Token 哈希查询设备",
+        "query device by Token hash",
     )
 
 
 def get_device(device_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
-    """按 id 查询设备；传 owner_id 时同时校验归属。"""
+    """Query a device by id; when owner_id is given, also verify ownership."""
     match: dict[str, Any] = {"id": require_uuid(device_id, "device_id")}
     if owner_id is not None:
         match["owner_id"] = require_text(owner_id, "owner_id", max_len=128)
-    return fetch_one(DEVICE_TABLE, match, "查询设备")
+    return fetch_one(DEVICE_TABLE, match, "query device")
 
 
 def list_devices(
@@ -88,15 +88,15 @@ def list_devices(
     include_revoked: bool = True,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    """列出某 owner 的设备，最新绑定在前。
+    """List an owner's devices, newest bound first.
 
-    注意：返回值包含 device_token_hash，展示层必须剔除。
+    Note: the return value includes device_token_hash; the display layer must strip it.
     """
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     rows = fetch_rows(
         DEVICE_TABLE,
         {"owner_id": owner_id},
-        "列出设备",
+        "list devices",
         order_by="created_at",
         descending=True,
         limit=max(1, min(int(limit), 200)),
@@ -107,7 +107,7 @@ def list_devices(
 
 
 def public_device_view(row: dict[str, Any]) -> dict[str, Any]:
-    """脱敏后的设备信息，供 UI 展示。"""
+    """Sanitized device info for UI display."""
     return {
         "id": row.get("id"),
         "device_name": row.get("device_name"),
@@ -120,25 +120,25 @@ def public_device_view(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def update_last_seen(device_id: str) -> dict[str, Any] | None:
-    """更新最后访问时间。"""
+    """Update the last-seen time."""
     device_id = require_uuid(device_id, "device_id")
     rows = update_rows(
         DEVICE_TABLE,
         {"last_seen_at": utc_now_iso()},
         {"id": device_id},
-        "更新设备活跃时间",
+        "update device activity time",
     )
     return rows[0] if rows else None
 
 
 def revoke_device(device_id: str, owner_id: str) -> dict[str, Any]:
-    """撤销设备（幂等：已撤销则原样返回）。"""
+    """Revoke a device (idempotent: returns the row as-is if already revoked)."""
     device_id = require_uuid(device_id, "device_id")
     owner_id = require_text(owner_id, "owner_id", max_len=128)
 
     device = get_device(device_id, owner_id)
     if device is None:
-        raise NotFoundError(f"设备不存在或不属于该 owner：{device_id}")
+        raise NotFoundError(f"The device does not exist or does not belong to this owner: {device_id}")
     if device.get("revoked_at"):
         return device
 
@@ -146,15 +146,15 @@ def revoke_device(device_id: str, owner_id: str) -> dict[str, Any]:
         DEVICE_TABLE,
         {"revoked_at": utc_now_iso()},
         {"id": device_id, "owner_id": owner_id},
-        "撤销设备",
+        "revoke device",
     )
     if not rows:
-        raise NotFoundError(f"撤销失败，设备不存在：{device_id}")
+        raise NotFoundError(f"Revocation failed; the device does not exist: {device_id}")
     return rows[0]
 
 
 def revoke_all_devices(owner_id: str, *, except_device_id: str | None = None) -> int:
-    """撤销该 owner 的全部设备（可选保留当前设备）。"""
+    """Revoke all of this owner's devices (optionally keeping the current device)."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     count = 0
     for row in list_devices(owner_id):
@@ -168,13 +168,13 @@ def revoke_all_devices(owner_id: str, *, except_device_id: str | None = None) ->
 
 
 def delete_device(device_id: str, owner_id: str) -> bool:
-    """物理删除设备（仅测试清理使用）。"""
+    """Physically delete a device (for test cleanup only)."""
     device_id = require_uuid(device_id, "device_id")
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     return delete_rows(
         DEVICE_TABLE,
         {"id": device_id, "owner_id": owner_id},
-        "删除设备",
+        "delete device",
     ) > 0
 
 

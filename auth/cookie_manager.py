@@ -1,27 +1,27 @@
-"""浏览器凭证持久化（Cookie 优先，URL 参数兜底）。
+"""Browser credential persistence (Cookie preferred, URL parameter fallback).
 
-Streamlit 的限制（必须知情）：
-  * 官方 **没有写 Cookie 的 API**。`st.context.cookies` 只读，用于读取
-    浏览器随请求带来的 Cookie。
-  * 因此写入采用注入一段 JS 的方式（`components.html` / `st.iframe`）。浏览器把
-    这段 HTML 放在 iframe 中执行；同源 iframe 写 `document.cookie` 会被记到
-    应用域名下，后续请求即可读到。
-  * **Streamlit Community Cloud 的重要限制**：应用会被嵌入到
-    `*.streamlit.app` 的**跨站 iframe** 中（第三方上下文）。Chrome 在第三方
-    上下文中会拦截存储访问，此时 `document.cookie` 写入与
-    `st.context.cookies` 读取都可能**静默失败**——所以不能假设写成功。
-  * 因此本模块新增 `verify_cookie_written()`：写入后让浏览器回读确认；
-    若确认不了，就自动降级为 URL 参数模式（`?cr_agent_dt=...`），
-    保证浏览器总能进入应用。
-  * 由于是 JS 写入，Cookie **无法设置为 HttpOnly**（这是一个真实的安全
-    折中：XSS 可读走 Token）。缓解手段是 Token 可撤销、有前缀、
-    并且可随时在"设备管理"里吊销。
+Streamlit limitations (must be aware):
+  * Officially there is **no API to write Cookies**. `st.context.cookies` is read-only, used to read
+    Cookies the browser sends with the request.
+  * So writing is done by injecting a snippet of JS (`components.html` / `st.iframe`). The browser executes
+    this HTML in an iframe; a same-origin iframe writing `document.cookie` records it under the
+    app domain, which later requests can read.
+  * **A key Streamlit Community Cloud limitation**: the app is embedded in a **cross-site iframe** on
+    `*.streamlit.app` (a third-party context). Chrome blocks storage access in third-party contexts,
+    so `document.cookie` writes and `st.context.cookies` reads may both **silently fail** — never assume
+    the write succeeded.
+  * Therefore this module adds `verify_cookie_written()`: after writing, the browser reads it back to confirm;
+    if it cannot confirm, it automatically falls back to URL parameter mode (`?cr_agent_dt=...`),
+    so the browser can always get into the app.
+  * Because it is written via JS, the Cookie **cannot be HttpOnly** (a real security trade-off: XSS could
+    read the Token). Mitigations: the Token is revocable, has a prefix, and can be revoked at any time in
+    "Device Management".
 
-安全属性：
-  * SameSite=Lax（阻止跨站 POST 携带）
+Security properties:
+  * SameSite=Lax (blocks cross-site POST carrying it)
   * Path=/
-  * Max-Age 由 DEVICE_TOKEN_TTL_DAYS 控制（默认 30 天）
-  * 仅在检测到 HTTPS 时追加 Secure
+  * Max-Age controlled by DEVICE_TOKEN_TTL_DAYS (default 30 days)
+  * Secure appended only when HTTPS is detected
 """
 
 from __future__ import annotations
@@ -40,15 +40,15 @@ MODE_QUERY = "query"
 MODE_BOTH = "both"
 VALID_MODES = {MODE_COOKIE, MODE_QUERY, MODE_BOTH}
 
-#: 前台回读 Cookie 的 JS 会把结果写到这个查询参数（等浏览器下一次请求带回来）
+#: The front-end read-back JS writes its result to this query parameter (returned with the browser's next request)
 _PROBE_PARAM = "_ck"
 
 
 # ---------------------------------------------------------------------------
-# 读取
+# Reading
 # ---------------------------------------------------------------------------
 def read_token() -> str | None:
-    """按优先级读取设备 Token：Cookie → URL 参数。"""
+    """Read the device Token by priority: Cookie → URL parameter."""
     if not _runtime_available():
         return None
     name = get_settings().auth_cookie_name
@@ -60,7 +60,7 @@ def read_token() -> str | None:
 
 
 def read_token_with_source() -> tuple[str | None, str | None]:
-    """返回 (token, 来源)，来源为 cookie / query / None。"""
+    """Return (token, source), where source is cookie / query / None."""
     if not _runtime_available():
         return None, None
     name = get_settings().auth_cookie_name
@@ -74,10 +74,10 @@ def read_token_with_source() -> tuple[str | None, str | None]:
 
 
 def _runtime_available() -> bool:
-    """是否运行在 `streamlit run` 里。
+    """Whether running under `streamlit run`.
 
-    在纯命令行（例如测试脚本）访问 st.context 只会刷一堆
-    "missing ScriptRunContext" 警告，这里提前短路。
+    On pure command lines (e.g. test scripts) accessing st.context only floods a bunch of
+    "missing ScriptRunContext" warnings, so short-circuit early here.
     """
     try:
         from streamlit.runtime import exists
@@ -96,7 +96,7 @@ def _from_cookies(name: str) -> str | None:
             return None
         value = cookies.get(name) if hasattr(cookies, "get") else cookies[name]
         return str(value).strip() or None
-    except Exception:  # noqa: BLE001 - 非 Streamlit 运行期
+    except Exception:  # noqa: BLE001 - outside Streamlit runtime
         return None
 
 
@@ -113,13 +113,13 @@ def _from_query(name: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# 写入
+# Writing
 # ---------------------------------------------------------------------------
 def persist_token(token: str, *, mode: str | None = None) -> str:
-    """把设备 Token 写入浏览器，返回实际使用的模式。
+    """Write the device Token to the browser and return the mode actually used.
 
-    这里只是“尝试写 Cookie 并把 Token 放进 URL（如需要）”，
-    是否真的写进 Cookie 需要下一次请求回来用 `cookie.is_verified` 判断。
+    This only "attempts to write the Cookie and put the Token in the URL (if needed)";
+    whether it was really written into the Cookie is checked on the next request via `cookie.is_verified`.
     """
     settings = get_settings()
     chosen = (mode or settings.auth_persistence_mode or MODE_COOKIE).lower()
@@ -136,14 +136,14 @@ def persist_token(token: str, *, mode: str | None = None) -> str:
 
 
 def cookie_present() -> bool:
-    """当前请求里是否带上了我们自己的 Cookie（不关心 Token 内容）。"""
+    """Whether the current request carries our own Cookie (regardless of the Token value)."""
     if not _runtime_available():
         return False
     return bool(_from_cookies(get_settings().auth_cookie_name))
 
 
 def remove_query_token() -> None:
-    """把地址栏里的设备 Token 参数删掉（Cookie 已经可用时调用）。"""
+    """Remove the device Token parameter from the address bar (called when the Cookie is already usable)."""
     try:
         import streamlit as st
 
@@ -155,7 +155,7 @@ def remove_query_token() -> None:
 
 
 def clear_token() -> None:
-    """清除浏览器凭证（退出/解绑当前设备时使用）。"""
+    """Clear the browser credential (used on logout / unbinding the current device)."""
     if not _runtime_available():
         return
     name = get_settings().auth_cookie_name
@@ -176,9 +176,9 @@ def _write_cookie(token: str, *, max_age_seconds: int) -> None:
         f"{name}={token}; path={COOKIE_PATH}; "
         f"max-age={max(60, int(max_age_seconds))}; SameSite=Lax{secure}"
     )
-    # 写入后再读一次，确认浏览器确实接受了 Cookie：
-    # 若 iframe 的 JS 被拦截 / 第三方存储被禁用，写入会静默失败，
-    # 这里立刻把“待验证的 Token”记到 session_state，下一次 rerun 验证。
+    # Read back once after writing to confirm the browser really accepted the Cookie:
+    # if the iframe's JS is blocked / third-party storage is disabled, the write fails silently;
+    # the "Token pending verification" is recorded in session_state and verified on the next rerun.
     js = (
         f"try {{ document.cookie = {json.dumps(cookie)}; "
         f"var _ok = (document.cookie || '').indexOf({json.dumps(name + '=' + token)}) >= 0; "
@@ -190,7 +190,7 @@ def _write_cookie(token: str, *, max_age_seconds: int) -> None:
 
 
 def _remember_cookie_probe(token: str) -> None:
-    """记录“刚尝试写过哪个 Token 的 Cookie”，下一次 rerun 用来验证。"""
+    """Record "which Token's Cookie was just attempted", verified on the next rerun."""
     try:
         import streamlit as st
 
@@ -200,12 +200,12 @@ def _remember_cookie_probe(token: str) -> None:
 
 
 def cookie_is_verified() -> bool | None:
-    """下一次 rerun 时调用：这次请求有没有带上刚写的 Cookie？
+    """Called on the next rerun: did this request carry the Cookie just written?
 
-    返回：
-      True  —— Cookie 生效（st.context.cookies 里读到了同一个 Token）
-      False —— Cookie 没生效（浏览器拦截了第三方 Cookie / JS 未执行）
-      None  —— 没有待验证的写入
+    Returns:
+      True  — Cookie took effect (the same Token was read from st.context.cookies)
+      False — Cookie did not take effect (browser blocked third-party Cookie / JS not executed)
+      None  — no write pending verification
     """
     try:
         import streamlit as st
@@ -233,16 +233,16 @@ def _write_query(token: str) -> None:
 
         st.query_params[get_settings().auth_cookie_name] = token
     except Exception as exc:  # noqa: BLE001
-        logger.warning("写入 URL 参数失败：%s", exc)
+        logger.warning("Failed to write the URL parameter: %s", exc)
 
 
 def _run_js(js: str) -> None:
-    """在 iframe 中执行一小段 JS（高度 0，不占版面）。"""
+    """Execute a small snippet of JS in an iframe (height 0, takes no space)."""
     try:
         try:
             import streamlit as st
 
-            # 新版本优先用 st.iframe（components.html 已标记 deprecated）
+            # Newer versions prefer st.iframe (components.html is deprecated)
             iframe = getattr(st, "iframe", None)
             if callable(iframe):
                 iframe(f"<script>{js}</script>", height=0, width=0)
@@ -253,12 +253,12 @@ def _run_js(js: str) -> None:
         import streamlit.components.v1 as components
 
         components.html(f"<script>{js}</script>", height=0, width=0)
-    except Exception as exc:  # noqa: BLE001 - 非 Streamlit 环境
-        logger.warning("执行 Cookie 写入脚本失败：%s", exc)
+    except Exception as exc:  # noqa: BLE001 - outside Streamlit
+        logger.warning("Failed to execute the Cookie write script: %s", exc)
 
 
 def _is_https() -> bool:
-    """判断当前是否 HTTPS（决定是否追加 Secure 属性）。"""
+    """Whether the current connection is HTTPS (decides whether to append the Secure attribute)."""
     if not _runtime_available():
         return False
     try:
@@ -271,7 +271,7 @@ def _is_https() -> bool:
         origin = (headers.get("Origin") or "").lower()
         if origin:
             return origin.startswith("https://")
-        # 兜底：st.context.url 就是 https://...
+        # Fallback: st.context.url is https://...
         url = (st.context.url or "").lower()
         if url.startswith("https://"):
             return True
@@ -281,10 +281,10 @@ def _is_https() -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 诊断
+# Diagnostics
 # ---------------------------------------------------------------------------
 def diagnose() -> dict[str, object]:
-    """返回凭证相关的诊断信息，便于排查"刷新后掉登录"。"""
+    """Return credential-related diagnostics to help troubleshoot "logged out after refresh"."""
     settings = get_settings()
     name = settings.auth_cookie_name
     cookie_value = _from_cookies(name) if _runtime_available() else None

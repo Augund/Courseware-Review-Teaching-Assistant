@@ -1,117 +1,117 @@
-# 阶段交接报告 · Phase 1（试卷题目持久化修复）
+# Phase Handoff Report · Phase 1 (Exam question persistence fix)
 
-- 阶段：第一阶段 —— 提交答案后仍可查看原题目
-- 状态：**已完成，等待确认后再进入 Phase 2**
-- 数据库迁移：**无（本阶段不需要任何 SQL Migration）**
-- 已完成日期：2026-12-14
-
----
-
-## 1. 问题定位（审查结论回顾）
-
-数据层其实没有丢失题目：`generate_exam()` 已把试卷写入
-`review_records.public_exam_data`、`exam_questions`、`flow_state`。
-真正的问题是两个：
-
-1. **UI 分支错误**：`RECOMMENDATION` / `COMPLETED` 只调用 `render_report()`，
-   而它只显示“你的答案 / 标准答案 / 批改说明”，**不显示题干与选项**；
-   `GRADING` / `FAILED` 阶段更是只显示一句提示，题目完全消失。
-2. **retake 覆盖旧卷**：`retake()` / `retake_weak()` 在**同一条 review 记录**上
-   重新出题，覆盖 `public_exam_data`、`user_answers`、`grading_results`。
+- Phase: Phase 1 — Original questions remain viewable after submitting answers
+- Status: **Completed; awaiting confirmation before Phase 2**
+- Database migration: **None (this phase needs no SQL Migration)**
+- Completed on: 2026-12-14
 
 ---
 
-## 2. 修改与新增的文件
+## 1. Problem analysis (review conclusions)
 
-| 文件 | 类型 | 修改目的 |
+The data layer never lost the questions: `generate_exam()` already wrote the exam to
+`review_records.public_exam_data`, `exam_questions`, and `flow_state`.
+The real problems were two:
+
+1. **Wrong UI branch**: `RECOMMENDATION` / `COMPLETED` only call `render_report()`,
+   which shows only "your answer / standard answer / grading explanation" and **does not show the question text or options**;
+   the `GRADING` / `FAILED` stages show only a single notice, so the questions disappear entirely.
+2. **retake overwrote the old exam**: `retake()` / `retake_weak()` regenerated the exam on the **same review record**,
+   overwriting `public_exam_data`, `user_answers`, and `grading_results`.
+
+---
+
+## 2. Modified and added files
+
+| File | Type | Purpose |
 |---|---|---|
-| `services/review_service.py` | 修改 | ① `generate_exam()` 增加防覆盖保护（内存态 + 数据库行双重判断）；② `retake()` / `retake_weak()` 改为 `_start_new_attempt()`，**新建 `review_records` 行**，`attempt_no+1`，旧记录一个字段都不写；③ 新增 `list_attempts()` / `summarize()` / `load_attempt()`；④ 新增模块函数 `public_exam_snapshot()`、`graded_answers()`、`to_public_report()`，全部只走公开白名单；⑤ `_rebuild_from_row()` 回退路径补回 `weak_knowledge_points` 与 `recommendations` |
-| `database/review_repository.py` | 修改 | 新增 `attempt_summary()`：把一条 review 压成列表项（**不含任何题目内容**），供历史测验下拉使用 |
-| `models/flow_state.py` | 修改 | `to_record_payload()` 的建议优先取 `grading_results.recommendations`，与 `recommend()` 后的状态保持一致 |
-| `ui/components.py` | 修改 | 新增纯函数 `build_question_review_rows()`（公开题 + 用户答案 + 批改结果合并）、`format_attempt_label()`；新增只读渲染 `render_question_review()` 与 `render_report_view()`；HTML 退化为纯文本块，不使用 `unsafe_allow_html` |
-| `ui/report_view.py` | 重写 | 改为薄适配层：接收 `to_public_report()` 的字典，合并成逐题回顾行后交给 `render_report_view()`；保留对旧 `GradingReport` 入参的兼容 |
-| `ui/chat.py` | 修改 | ① 新增 `GRADING` 分支：显示完整原题 + 用户答案（**不显示答案**）；② `COMPLETED/RECOMMENDATION` 改为渲染原题回顾；③ `FAILED` 分支可展开查看原题与已提交答案；④ 新增「测验记录」下拉，可只读回看旧试卷；⑤ 重练后把视图切到新测验；⑥ 修正聊天命令关键词优先级（“错题重练”不再被普通重练抢走） |
-| `README.md` | 修改 | 更新能力概览、目录说明、测试命令、已知限制、安全说明 |
-| `tests/test_exam_snapshot.py` | **新增** | Phase 1 专项验收（离线 + 真实 Supabase） |
-| `tests/test_ui_services.py` | 修改 | retake 断言改为“新建 record”，新增历史列表与二次出题拒绝断言 |
-| `tests/test_flow_recovery.py` | 修改 | 新增“重练新建记录、旧卷与旧成绩不变”断言 |
+| `services/review_service.py` | Modified | ① `generate_exam()` adds overwrite protection (in-memory state + database row double check); ② `retake()` / `retake_weak()` now use `_start_new_attempt()`, **create a new `review_records` row**, `attempt_no+1`, and write none of the old record's fields; ③ added `list_attempts()` / `summarize()` / `load_attempt()`; ④ added module functions `public_exam_snapshot()`, `graded_answers()`, `to_public_report()`, all through the public whitelist only; ⑤ `_rebuild_from_row()` fallback path restores `weak_knowledge_points` and `recommendations` |
+| `database/review_repository.py` | Modified | Added `attempt_summary()`: compresses a review into a list item (**contains no question content**), used by the quiz history dropdown |
+| `models/flow_state.py` | Modified | `to_record_payload()` prefers `grading_results.recommendations`, consistent with the state after `recommend()` |
+| `ui/components.py` | Modified | Added pure functions `build_question_review_rows()` (merges public questions + user answers + grading results) and `format_attempt_label()`; added read-only rendering `render_question_review()` and `render_report_view()`; HTML degrades to a plain-text block, `unsafe_allow_html` is not used |
+| `ui/report_view.py` | Rewritten | Now a thin adapter: receives the `to_public_report()` dict, merges into per-question review rows, and hands them to `render_report_view()`; keeps compatibility with the old `GradingReport` input |
+| `ui/chat.py` | Modified | ① Added the `GRADING` branch: shows full original questions + user answers (**no answers shown**); ② `COMPLETED/RECOMMENDATION` now render the question review; ③ the `FAILED` branch can expand to show the original questions and submitted answers; ④ added the "Quiz history" dropdown to review old papers read-only; ⑤ the view switches to the new quiz after a retake; ⑥ fixed chat command keyword priority ("practice mistakes" is no longer stolen by a plain retake) |
+| `README.md` | Modified | Updated capability overview, directory notes, test commands, known limits, security notes |
+| `tests/test_exam_snapshot.py` | **Added** | Phase 1 dedicated acceptance (offline + real Supabase) |
+| `tests/test_ui_services.py` | Modified | retake assertions changed to "creates a new record"; added history list and second-generation rejection assertions |
+| `tests/test_flow_recovery.py` | Modified | Added "retake creates a new record; the old exam and old score are unchanged" assertions |
 
-**未修改**：`agents/`、`flows/`、`tasks/`、所有 SQL 文件、`database/schema.sql` 与既有 Migration。
-（`git diff -- database/schema.sql database/migrations/` 为空。）
-
----
-
-## 3. SQL Migration 与数据库操作
-
-**本阶段不需要新增或执行任何 SQL Migration。**
-
-理由：
-
-- `public_exam_data`、`exam_questions`、`user_answers`、`grading_results`、
-  `weak_knowledge_points`、`recommendations`、`flow_state` 已由 `0003_review_flow.sql` 建好；
-- `attempt_no` 存在 `flow_state` 快照里，不新增列；
-- 历史测验列表复用现有 `review_records` 行，不需要新表。
-
-**需要在数据库上执行的操作：无。**
-
-（只读核查：当前库中既有的那条 `completed` 记录字段齐全，无需补数据。）
+**Not modified**: `agents/`, `flows/`, `tasks/`, all SQL files, `database/schema.sql` and existing Migrations.
+(`git diff -- database/schema.sql database/migrations/` is empty.)
 
 ---
 
-## 4. 测试文件与真实运行结果
+## 3. SQL Migration and database operations
 
-### 4.1 Phase 1 专项（新增）
+**This phase requires no new or executed SQL Migration.**
+
+Reasons:
+
+- `public_exam_data`, `exam_questions`, `user_answers`, `grading_results`,
+  `weak_knowledge_points`, `recommendations`, `flow_state` are already created by `0003_review_flow.sql`;
+- `attempt_no` lives in the `flow_state` snapshot, so no new column;
+- the quiz history list reuses existing `review_records` rows, so no new table.
+
+**Database operations required: none.**
+
+(Read-only check: the existing `completed` record in the current database has all fields and needs no backfill.)
+
+---
+
+## 4. Test files and real run results
+
+### 4.1 Phase 1 dedicated (added)
 
 ```bash
 python -m tests.test_exam_snapshot
 ```
 
-**结果：93/93 通过，0 失败**
+**Result: 93/93 passed, 0 failed**
 
-覆盖：
+Coverage:
 
-| 验收点 | 结果 |
+| Acceptance point | Result |
 |---|---|
-| 开始测验并生成试卷（5 题、选择题选项完整） | PASS |
-| 提交前公开快照不含 `standard_answer` / `grading_rubric` | PASS |
-| 提交答案后题目快照**逐字未变** | PASS |
-| 批改中（grading 阶段）仍能拿到全部原题与用户答案，且不显示答案 | PASS |
-| 批改完成后 5 道题全部可回顾，每题显示得分 | PASS |
-| 各题得分与题号一一对应（10/0/10/10/6） | PASS |
-| 用户答案与批改结果一致 | PASS |
-| 刷新（全新 service 实例）后题干、选项、答案、百分制不变 | PASS |
-| `flow_state` 缺失时的列拼装回退路径仍恢复原题、薄弱点、建议 | PASS |
-| 重新打开历史会话后定位到同一次测验且原题仍在 | PASS |
-| 历史测验摘要不泄露题目内容 | PASS |
-| `retake()` 返回新 `review_id`，`attempt_no=2` | PASS |
-| 旧记录的题目快照、答案、批改结果、阶段、`updated_at` 全部未变 | PASS |
-| 历史测验变为 2 条且最新在前；旧测验仍可按 id 只读打开 | PASS |
-| `retake_weak()` 同样新建记录（`attempt_no=3`），第 2 次测验未被覆盖 | PASS |
-| 跨 Owner 无法 `load_attempt()` / `list_attempts()` | PASS |
-| 清理测试数据（owner 已删净） | PASS |
+| Start quiz and generate exam (5 questions, multiple-choice options complete) | PASS |
+| Pre-submission public snapshot contains no `standard_answer` / `grading_rubric` | PASS |
+| Question snapshot **unchanged word-for-word** after submitting answers | PASS |
+| During grading (grading stage) all original questions and user answers are still available, with no answers shown | PASS |
+| After grading, all 5 questions are reviewable, each showing its marks | PASS |
+| Per-question marks correspond one-to-one with question ids (10/0/10/10/6) | PASS |
+| User answers match the grading results | PASS |
+| After refresh (brand-new service instance) question text, options, answers, percent score unchanged | PASS |
+| When `flow_state` is missing, the column-rebuild fallback path still recovers questions, weak points, recommendations | PASS |
+| Reopening a past session locates the same quiz and the original questions remain | PASS |
+| Quiz history summary does not leak question content | PASS |
+| `retake()` returns a new `review_id`, `attempt_no=2` | PASS |
+| Old record question snapshot, answers, grading results, stage, `updated_at` all unchanged | PASS |
+| Quiz history becomes 2 rows, newest first; the old quiz can still be opened read-only by id | PASS |
+| `retake_weak()` also creates a new record (`attempt_no=3`); the 2nd quiz is not overwritten | PASS |
+| Another Owner cannot `load_attempt()` / `list_attempts()` | PASS |
+| Test data cleaned up (owner deleted completely) | PASS |
 
-### 4.2 回归测试（真实运行）
+### 4.2 Regression tests (real run)
 
-| 命令 | 结果 |
+| Command | Result |
 |---|---|
-| `python -m tests.test_review_flow` | 46/46 通过 |
-| `python -m tests.test_flow_recovery` | 33/33 通过 |
-| `python -m tests.test_ui_services` | 52/52 通过 |
-| `python -m tests.test_app_smoke` | 7/7 通过 |
-| `python -m tests.test_exam_agent` | 26/26 通过 |
-| `python -m tests.test_grading_agent` | 44/44 通过 |
-| `python -m tests.test_outline_agent` | 23/23 通过 |
-| `python -m tests.test_storage` | 36/36 通过 |
-| `python -m tests.test_data_isolation` | 30/30 通过 |
-| `python -m tests.test_device_binding` | 34/34 通过 |
-| `python -m tests.test_device_revocation` | 33/33 通过 |
-| `python -m tests.test_owner` | 16/17 通过，1 跳过，0 失败 |
-| `python -m tests.test_database` | **32/33 通过，1 失败（改动前即存在，见下）** |
+| `python -m tests.test_review_flow` | 46/46 passed |
+| `python -m tests.test_flow_recovery` | 33/33 passed |
+| `python -m tests.test_ui_services` | 52/52 passed |
+| `python -m tests.test_app_smoke` | 7/7 passed |
+| `python -m tests.test_exam_agent` | 26/26 passed |
+| `python -m tests.test_grading_agent` | 44/44 passed |
+| `python -m tests.test_outline_agent` | 23/23 passed |
+| `python -m tests.test_storage` | 36/36 passed |
+| `python -m tests.test_data_isolation` | 30/30 passed |
+| `python -m tests.test_device_binding` | 34/34 passed |
+| `python -m tests.test_device_revocation` | 33/33 passed |
+| `python -m tests.test_owner` | 16/17 passed, 1 skipped, 0 failed |
+| `python -m tests.test_database` | **32/33 passed, 1 failed (pre-existing, see below)** |
 
-### 4.3 UI 渲染实测（真实数据库、零 LLM 调用）
+### 4.3 UI rendering check (real database, zero LLM calls)
 
-用临时测试 Owner 构造“已提交未批改 / 已完成 / 重练后”三种状态，调用
-`ui.chat._render_stage()`：
+Constructed three states with a temporary test Owner — "submitted but not graded / completed / after retake" —
+and called `ui.chat._render_stage()`:
 
 ```
 grading render OK
@@ -120,56 +120,56 @@ with-history render OK, attempts = 2
 cleaned owner: True
 ```
 
-三个分支均无异常；测试 Owner 数据已清理。
+All three branches raised no exceptions; test Owner data was cleaned up.
 
-### 4.4 已存在但与本阶段无关的失败
+### 4.4 Pre-existing failure unrelated to this phase
 
-`tests.test_database` → `update_session 禁止改 owner_id`：
-`TypeError: update_session() got multiple values for argument 'owner_id'`。
+`tests.test_database` → `update_session forbids changing owner_id`:
+`TypeError: update_session() got multiple values for argument 'owner_id'`.
 
-- 用 `git stash` 回退本次全部改动后重跑，**同样失败**，确认是既有问题；
-- 原因是测试写成 `chat.update_session(session_id, TEST_OWNER, **{"owner_id": ...})`，
-  Python 在进入函数前就因重复实参抛 `TypeError`，属于**测试写法问题**，不是业务缺陷；
-- 不在本阶段范围内，未修改。若需要，可在后续阶段顺手修测试。
+- Re-running after `git stash` of all changes gave **the same failure**, confirming it is pre-existing;
+- The cause is that the test is written as `chat.update_session(session_id, TEST_OWNER, **{"owner_id": ...})`,
+  so Python raises `TypeError` for the duplicate argument before entering the function — a **test-authoring issue**, not a business defect;
+- Out of scope for this phase, so not modified. The test can be fixed in a later phase if desired.
 
-运行环境提示：Windows 下需设置 `CREWAI_DATA_DIR=./.crewai-data`（README 已有说明），
-否则 crewai 会尝试写 `%LOCALAPPDATA%\crewai\credentials` 而报 `PermissionError`。
-
----
-
-## 5. 行为变化与兼容性
-
-1. **接口变化（向后兼容）**：`retake()` / `retake_weak()` 的返回值语义从
-   “同一个 review_id 的新状态”变为“新 review 的状态”。调用方只需用返回值，
-   `ui/chat.py` 已按此更新并 `st.rerun()`。
-2. **新增约束**：同一 `review_id` 不能二次 `generate_exam()`；历史上若有流程
-   试图在同一 review 上重出题，会收到明确的 `StageError` 提示。
-3. **旧数据兼容**：历史记录（含当前库中那条 `completed`）无需迁移，
-   `to_public_report()` 与列拼装回退路径均可正常渲染。
-4. **公开/内部分离未变**：UI 只接收 `ExamPublicData.to_public_dict()` 与
-   `graded_answers()` 的白名单字段，Streamlit 从未接触 `ExamInternalData`。
+Environment note: on Windows you must set `CREWAI_DATA_DIR=./.crewai-data` (documented in README),
+otherwise crewai tries to write `%LOCALAPPDATA%\crewai\credentials` and raises `PermissionError`.
 
 ---
 
-## 6. 尚未解决的问题 / 已知限制
+## 5. Behavior changes and compatibility
 
-1. **`tests.test_database` 的 1 个既有失败**（见 4.4），与本次改动无关，未修。
-2. **历史测验下拉在“只有 1 次测验且就是当前记录”时隐藏**，避免占版面；
-   有多份时才会出现。
-3. **`conftest`/pytest 未引入**：项目沿用自定义 `Harness` 脚本测试，本阶段保持该风格。
-4. **`ui/report_view.py` 的重写没有独立的 UI 快照测试**：本轮用真实渲染冒烟覆盖，
-   若后续需要像素级回归，建议引入 Streamlit `AppTest` 登录态注入。
-5. **本地 Python 为 3.13.13**，未在 3.12 上实跑；所用 API 均为基础语法，风险低。
+1. **Interface change (backwards compatible)**: `retake()` / `retake_weak()` return semantics changed from
+   "a new state for the same review_id" to "the state of the new review". Callers only need the return value;
+   `ui/chat.py` is updated accordingly and calls `st.rerun()`.
+2. **New constraint**: the same `review_id` cannot call `generate_exam()` twice; any historical flow
+   attempting to regenerate on the same review gets a clear `StageError`.
+3. **Old data compatibility**: historical records (including the current `completed` one) need no migration;
+   `to_public_report()` and the column-rebuild fallback path both render normally.
+4. **Public/internal separation unchanged**: the UI receives only the whitelist fields of `ExamPublicData.to_public_dict()` and
+   `graded_answers()`; Streamlit never touches `ExamInternalData`.
 
 ---
 
-## 7. 建议的下一步（等待确认）
+## 6. Open issues / known limitations
 
-按既定顺序进入 **Phase 2：单 Bucket（`study-materials`）1 GB 项目容量管理**：
+1. **1 pre-existing failure in `tests.test_database`** (see 4.4), unrelated to this change, not fixed.
+2. **The quiz history dropdown is hidden when "only 1 quiz exists and it is the current record"**, to save space;
+   it appears only when there are more.
+3. **No `conftest`/pytest**: the project keeps its custom `Harness` script tests; this phase keeps that style.
+4. **The `ui/report_view.py` rewrite has no dedicated UI snapshot test**: this round covered it with real-render smoke tests;
+   if pixel-level regression is needed later, consider Streamlit `AppTest` login-state injection.
+5. **Local Python is 3.13.13**, not actually run on 3.12; all APIs used are basic syntax, low risk.
 
-- 单文件上限 50 MB（数据库已正确，需把代码默认值与 Streamlit 上传上限对齐）；
-- 新增 `0004_storage_quota.sql`：`storage_reservations` 表 + 存储用量 RPC + 原子预留 RPC；
-- 元数据写入顺序采用**方案 B**（先预留 → 上传 → 写元数据，失败删对象）；
-- “已用空间”以 **Storage 真实对象统计**为准（方案 A）。
+---
 
-**请确认 Phase 1 验收结果后，我再开始 Phase 2 的代码实现。**
+## 7. Suggested next step (awaiting confirmation)
+
+Proceed in order to **Phase 2: single Bucket (`study-materials`) 1 GB project capacity management**:
+
+- per-file limit 50 MB (the database is already correct; align the code default with the Streamlit upload limit);
+- add `0004_storage_quota.sql`: `storage_reservations` table + storage usage RPCs + atomic reservation RPC;
+- metadata write order uses **Plan B** (reserve → upload → write metadata; delete object on failure);
+- "used space" follows **real Storage object statistics** (Plan A).
+
+**Please confirm the Phase 1 acceptance results, then I will start Phase 2 implementation.**

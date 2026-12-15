@@ -1,9 +1,9 @@
-"""批改老师的结构化输出模型。
+"""Structured output models for the Grading Teacher.
 
-分数规则：
-  * 每题有 marks（满分）与 awarded_marks（得分）。
-  * 总分采用百分制：percent_score = 实际得分 / 原始总分 × 100。
-  * awarded_marks 永远被 clamp 在 [0, marks] 区间，防止模型给出越界分数。
+Scoring rules:
+  * Each question has marks (full marks) and awarded_marks (earned marks).
+  * The total is on a 100-point scale: percent_score = awarded / raw total × 100.
+  * awarded_marks is always clamped to [0, marks] to prevent out-of-range scores from the model.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ class GradingStatus(str, Enum):
 
 
 class QuestionGrade(BaseModel):
-    """单题批改结果。"""
+    """Grading result for a single question."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -34,7 +34,7 @@ class QuestionGrade(BaseModel):
     grading_status: GradingStatus = GradingStatus.INCORRECT
     explanation: str = ""
     knowledge_point: str | None = None
-    #: 部分给分依据（简答题必填，其它可为空）
+    #: Basis for partial credit (required for short answers, optional otherwise)
     score_basis: str | None = None
 
     @field_validator("awarded_marks", mode="after")
@@ -51,7 +51,7 @@ class QuestionGrade(BaseModel):
 
 
 class WeakPoint(BaseModel):
-    """薄弱知识点。"""
+    """A weak knowledge point."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -59,7 +59,7 @@ class WeakPoint(BaseModel):
     chapter: str | None = None
     total_marks: float = 0.0
     lost_marks: float = 0.0
-    mastery: float = Field(default=0.0, ge=0, le=1, description="得分率")
+    mastery: float = Field(default=0.0, ge=0, le=1, description="Score ratio")
     question_ids: list[str] = Field(default_factory=list)
 
     @property
@@ -68,18 +68,18 @@ class WeakPoint(BaseModel):
 
 
 class StudyRecommendation(BaseModel):
-    """复习建议条目。"""
+    """A study recommendation entry."""
 
     model_config = ConfigDict(extra="ignore")
 
     knowledge_point: str
     advice: str
-    priority: int = Field(default=3, ge=1, le=5, description="1 最高")
+    priority: int = Field(default=3, ge=1, le=5, description="1 is highest")
     related_chapter: str | None = None
 
 
 class GradingReport(BaseModel):
-    """完整批改报告。"""
+    """Complete grading report."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -92,9 +92,9 @@ class GradingReport(BaseModel):
     percent_score: float = 0.0
     graded_by: dict[str, str] = Field(default_factory=dict, description="question_id -> rule/llm")
 
-    # -- 计算 ------------------------------------------------------------
+    # -- calculations ----------------------------------------------------
     def recompute(self) -> "GradingReport":
-        """按题目重新计算总分与百分制分数（不信任模型给的总分）。"""
+        """Recompute totals and the 100-point score from the questions (the model's total is not trusted)."""
         self.raw_total = round(sum(g.full_marks for g in self.grades), 2)
         self.awarded_total = round(sum(g.awarded_marks for g in self.grades), 2)
         self.percent_score = percent_of(self.awarded_total, self.raw_total)
@@ -105,9 +105,9 @@ class GradingReport(BaseModel):
 
 
 def percent_of(awarded: float, total: float) -> float:
-    """百分制换算：awarded / total × 100，保留两位小数。
+    """Convert to a 100-point scale: awarded / total × 100, rounded to two decimals.
 
-    total 为 0 时返回 0（避免除零），并保证结果落在 [0, 100]。
+    Returns 0 when total is 0 (avoiding division by zero) and clamps the result to [0, 100].
     """
     if not total or total <= 0:
         return 0.0
@@ -121,12 +121,12 @@ def compute_weak_points(
     chapters: dict[str, str] | None = None,
     threshold: float = 0.6,
 ) -> list[WeakPoint]:
-    """按知识点聚合得分率，返回低于阈值（默认 60%）的薄弱点。"""
+    """Aggregate score ratios by knowledge point and return those below the threshold (60% by default)."""
     chapters = chapters or {}
     buckets: dict[str, dict[str, Any]] = {}
 
     for grade in grades:
-        point = grade.knowledge_point or "未标注知识点"
+        point = grade.knowledge_point or "Unlabeled knowledge point"
         bucket = buckets.setdefault(
             point,
             {"total": 0.0, "awarded": 0.0, "ids": []},
@@ -152,7 +152,7 @@ def compute_weak_points(
             )
         )
 
-    # 最薄弱的排前面
+    # Weakest first
     weak.sort(key=lambda w: (w.mastery, -w.lost_marks))
     return weak
 

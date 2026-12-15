@@ -1,4 +1,4 @@
-"""大纲老师的结构化输出模型。"""
+"""Structured output models for the Outline Teacher."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ImportanceLevel(str, Enum):
-    """知识点重要程度。"""
+    """Importance of a knowledge point."""
 
     HIGH = "high"
     MEDIUM = "medium"
@@ -17,17 +17,17 @@ class ImportanceLevel(str, Enum):
 
 
 class Definition(BaseModel):
-    """课件中的定义。"""
+    """A definition from the courseware."""
 
     model_config = ConfigDict(extra="ignore")
 
-    term: str = Field(..., min_length=1, description="术语（尽量保留原文）")
+    term: str = Field(..., min_length=1, description="Term (prefer the original wording)")
     definition: str = Field(..., min_length=1)
     chapter: str | None = None
 
 
 class Topic(BaseModel):
-    """章节下的一个主题/知识点。"""
+    """A topic / knowledge point under a chapter."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -52,7 +52,7 @@ class Topic(BaseModel):
 
 
 class Chapter(BaseModel):
-    """课程章节。"""
+    """A course chapter."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -62,18 +62,18 @@ class Chapter(BaseModel):
 
 
 class CourseOutline(BaseModel):
-    """大纲老师的完整输出。"""
+    """The Outline Teacher's full output."""
 
     model_config = ConfigDict(extra="ignore")
 
-    course_name: str = Field(default="未命名课程", min_length=1)
+    course_name: str = Field(default="Untitled Course", min_length=1)
     chapters: list[Chapter] = Field(default_factory=list)
-    # 兼容"扁平知识点"口径：有些模型倾向于不按章节分组
+    # Accepts the "flat concepts" shape too: some models prefer not to group by chapter
     important_concepts: list[str] = Field(default_factory=list)
     key_points: list[str] = Field(default_factory=list)
     source_char_count: int = 0
 
-    # -- 查询辅助 --------------------------------------------------------
+    # -- query helpers ---------------------------------------------------
     def all_topics(self) -> list[Topic]:
         return [topic for chapter in self.chapters for topic in chapter.topics]
 
@@ -85,7 +85,7 @@ class CourseOutline(BaseModel):
         return defs
 
     def knowledge_points(self) -> list[str]:
-        """去重后的知识点名称列表（供出题与批改引用）。"""
+        """Deduplicated list of knowledge point names (referenced by exam generation and grading)."""
         names: list[str] = []
         for topic in self.all_topics():
             if topic.name not in names:
@@ -103,9 +103,9 @@ class CourseOutline(BaseModel):
         return not self.all_topics() and not self.important_concepts
 
     def subset(self, knowledge_points: list[str]) -> "CourseOutline":
-        """只保留指定知识点的子大纲（用于"错题重练"）。
+        """Keep only the given knowledge points (used for "retake weak points").
 
-        找不到的知识点会被忽略；若一个都没匹配上，返回空大纲。
+        Unknown knowledge points are ignored; if none match, an empty outline is returned.
         """
         wanted = {k for k in knowledge_points if k}
         chapters: list[Chapter] = []

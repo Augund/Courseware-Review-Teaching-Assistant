@@ -5,13 +5,13 @@ pypdf
 python-docx
 python-pptx
 
-# 第一阶段：Supabase 数据库 + Storage
+# Phase 1: Supabase database + Storage
 supabase>=2.6,<3
 
-# 第三阶段：CrewAI 多 Agent + Flow
-# 注意：crewai 要求 Python >=3.10,<3.14，因此 Streamlit Cloud 必须选 3.12；
-# 它还会把 pypdf 约束到 <7，安装后 PDF 解析行为需回归一次。
+# Phase 3: CrewAI multi-Agent + Flow
+# Note: crewai requires Python >=3.10,<3.14, so Streamlit Cloud must use 3.12;
+# it also constrains pypdf to <7, so PDF parsing behavior needs a regression pass after install.
 crewai>=1.15,<2
-# 第五阶段：扫码绑定设备（生成二维码 PNG）
-# 未安装或安装失败时应用会自动降级为「显示可复制的链接」，不影响绑定功能。
+# Phase 5: QR-code device binding (generates QR PNG)
+# If not installed or installation fails, the app automatically falls back to "show a copyable link" without affecting binding.
 qrcode[pil]>=7.4,<9

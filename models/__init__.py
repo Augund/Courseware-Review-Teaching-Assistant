@@ -1,7 +1,7 @@
-"""Pydantic 领域模型：第三阶段的公共约定。
+"""Pydantic domain models: shared conventions for Phase 3.
 
-所有模型都必须是 JSON 可序列化的，因为要落 Supabase（jsonb）并在
-Flow 重启后反序列化恢复。
+All models must be JSON-serializable, because they are stored in Supabase (jsonb) and
+deserialized to recover state after a Flow restart.
 """
 
 from models.flow_state import ReviewFlowState, ReviewStage  # noqa: F401

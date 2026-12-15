@@ -1,11 +1,11 @@
-"""兜底清理脚本：删除第一阶段遗留的 test-owner-* 测试数据。
+"""Fallback cleanup script: delete leftover Phase 1 test-owner-* test data.
 
-运行：python -m tests.cleanup_test_data
+Run: python -m tests.cleanup_test_data
 
-安全边界：
-  * 只处理 owner_id 以 `test-owner-` 开头的记录（第一阶段测试专用前缀）。
-  * 第二阶段的测试用随机 UUID owner，由各测试脚本自己清理，不在此列。
-  * 不会触碰任何真实 Owner 数据。
+Safety boundaries:
+  * Only handles records whose owner_id starts with `test-owner-` (the Phase 1 test-only prefix).
+  * Phase 2 tests use random UUID owners and clean up after themselves; they are not included here.
+  * Never touches any real Owner data.
 """
 
 from __future__ import annotations
@@ -43,16 +43,16 @@ def main() -> int:
         .data
     )
     if not rows:
-        print("没有发现需要清理的测试数据（前缀 test-owner-）。")
+        print("No test data found to clean up (prefix test-owner-).")
         return 0
 
-    print(f"发现 {len(rows)} 个测试 owner，开始清理……")
+    print(f"Found {len(rows)} test owners; starting cleanup...")
     for row in rows:
         owner_id = row["owner_id"]
         removed_objects = _purge_storage(storage, owner_id)
         for table in DELETION_ORDER:
             client.table(table).delete().eq("owner_id", owner_id).execute()
-        print(f"  {owner_id}: 删除 {removed_objects} 个 Storage 对象，数据库记录已清理")
+        print(f"  {owner_id}: deleted {removed_objects} Storage objects; database records cleaned up")
 
     remaining = (
         client.table("owners")
@@ -61,12 +61,12 @@ def main() -> int:
         .execute()
         .data
     )
-    print(f"完成。剩余测试 owner：{len(remaining)} 个")
+    print(f"Done. Remaining test owners: {len(remaining)}")
     return 0 if not remaining else 1
 
 
 def _purge_storage(storage, owner_id: str) -> int:
-    """按 {owner_id}/{session_id}/{filename} 逐层列出并删除对象。"""
+    """List and delete objects level by level following {owner_id}/{session_id}/{filename}."""
     removed = 0
     try:
         for session_entry in storage.list_files(owner_id, limit=1000):
@@ -76,10 +76,10 @@ def _purge_storage(storage, owner_id: str) -> int:
                 for item in storage.list_files(session_dir, limit=1000)
             ]
             if objects:
-                storage._bucket.remove(objects)  # noqa: SLF001 - 清理脚本需要批量删除
+                storage._bucket.remove(objects)  # noqa: SLF001 - the cleanup script needs batch delete
                 removed += len(objects)
     except Exception as exc:  # noqa: BLE001
-        print(f"  [WARN] 清理 {owner_id} 的 Storage 对象失败：{exc}")
+        print(f"  [WARN] failed to clean Storage objects for {owner_id}: {exc}")
     return removed
 
 

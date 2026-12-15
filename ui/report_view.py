@@ -1,16 +1,16 @@
-"""成绩报告界面。
+"""Score report UI.
 
-本模块只做数据形状转换，真正的排版在 `ui.components.render_report_view()`。
+This module only reshapes data; the actual layout is in `ui.components.render_report_view()`.
 
-返回值约定：
-  "retake"      —— 重新出一套题（服务层会新建测验记录）
-  "retake_weak" —— 只练错题（同样新建测验记录）
+Return value contract:
+  "retake"      — generate a new quiz (the service layer creates a new quiz record)
+  "retake_weak" — practice mistakes only (also creates a new quiz record)
   None
 
-输入约定：
-  * `report` 来自 `services.review_service.to_public_report()`，
-    只含公开试卷快照 + 逐题批改结果，不包含内部试卷对象；
-  * `exam` / `answers` 可选，用于在报告里保留原题目文字与选项。
+Input contract:
+  * `report` comes from `services.review_service.to_public_report()`, containing only the public exam snapshot
+    and per-question grading results, never the internal exam object;
+  * `exam` / `answers` are optional, used to keep the original question text and options in the report.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def render_report(
     answers: dict[str, str] | None = None,
     read_only_reason: str | None = None,
 ) -> str | None:
-    """渲染成绩报告并返回用户选择。"""
+    """Render the score report and return the user's choice."""
     if isinstance(report, dict):
         view = dict(report)
     else:
@@ -47,9 +47,9 @@ def render_report(
 
 
 def _legacy_view(report: Any, answers: dict[str, str] | None) -> dict[str, Any]:
-    """兼容直接用 GradingReport 渲染的调用方（报告中只有批改结果）。
+    """Compatibility for callers that render a GradingReport directly (the report then has only grading results).
 
-    不会凭空生成题目；题目需由调用方传入公开试卷快照（`to_public_report`）。
+    Questions are not fabricated; the caller must pass the public exam snapshot (`to_public_report`).
     """
     grades = {
         grade.question_id: grade.model_dump(mode="json")

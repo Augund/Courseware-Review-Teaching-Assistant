@@ -1,11 +1,11 @@
-"""把 CrewAI Flow 的状态落到 Supabase（替代默认的本地 SQLite）。
+"""Persist CrewAI Flow state to Supabase (replacing the default local SQLite).
 
-为什么不能让 CrewAI 用默认持久化：
-  * Streamlit Community Cloud 的容器随时会被回收，本地 SQLite 会丢；
-  * 默认实现写文件，Cloud 文件系统不可靠；
-  * 我们需要按 owner 隔离，SQLite 做不到。
+Why CrewAI's default persistence is not usable:
+  * Streamlit Community Cloud containers can be recycled at any time; local SQLite would be lost;
+  * The default implementation writes files, and the Cloud filesystem is unreliable;
+  * We need per-owner isolation, which SQLite cannot provide.
 
-实现 FlowPersistence 的两个必需方法：save_state / load_state。
+Implements the two required FlowPersistence methods: save_state / load_state.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ FLOW_STATE_TABLE = "flow_states"
 
 
 class SupabaseFlowPersistence(FlowPersistence):
-    """以 Supabase 为后端的 Flow 状态存储。"""
+    """Flow state storage backed by Supabase."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="ignore")
 
@@ -33,9 +33,9 @@ class SupabaseFlowPersistence(FlowPersistence):
     owner_id: str
     review_id: str | None = None
 
-    # -- FlowPersistence 接口 -------------------------------------------
+    # -- FlowPersistence interface --------------------------------------
     def init_db(self) -> None:
-        """表由 database/migrations/0003_review_flow.sql 创建，这里无需建表。"""
+        """The table is created by database/migrations/0003_review_flow.sql; nothing to create here."""
 
     def save_state(
         self,
@@ -61,20 +61,20 @@ class SupabaseFlowPersistence(FlowPersistence):
             get_table(FLOW_STATE_TABLE).upsert(
                 payload, on_conflict="flow_uuid"
             ).execute()
-        except Exception as exc:  # noqa: BLE001 - 不让持久化异常中断业务流程
-            logger.error("保存 Flow 状态失败（flow_uuid=%s）：%s", flow_uuid, exc)
+        except Exception as exc:  # noqa: BLE001 - do not let persistence errors interrupt the flow
+            logger.error("Failed to save Flow state (flow_uuid=%s): %s", flow_uuid, exc)
 
     def load_state(self, flow_uuid: str) -> dict[str, Any] | None:
         row = fetch_one(
             FLOW_STATE_TABLE,
             {"flow_uuid": flow_uuid},
-            "读取 Flow 状态",
+            "read Flow state",
         )
         if row is None:
             return None
         if row.get("owner_id") != self.owner_id:
-            # 绝不把别人的状态交给当前请求
-            raise PermissionDeniedError("Flow 状态不属于当前 Owner")
+            # Never hand another owner's state to the current request
+            raise PermissionDeniedError("Flow state does not belong to the current Owner")
         return row.get("state") or None
 
 

@@ -1,14 +1,14 @@
-"""Agent 3：Grading Teacher（批改老师）。
+"""Agent 3: Grading Teacher.
 
-输入：ExamPublicData + ExamInternalData + user_answers
-输出：GradingReport（含百分制总分、薄弱知识点、复习建议）
+Input: ExamPublicData + ExamInternalData + user_answers
+Output: GradingReport (with a 100-point score, weak knowledge points, and study recommendations)
 
-分工（关键设计）：
-  * 选择题 / 判断题 / 填空题 —— 走 services.grading_rules 的确定性规则，
-    **不让模型参与打分**，分数完全可复现。
-  * 简答题 —— 由模型依据 rubric 打分，但必须返回 awarded_marks 与
-    score_basis；没有 rubric 的题会被 Examiner 阶段直接拒绝，到不了这里。
-  * 总分一律由代码重算（GradingReport.recompute），不采信模型给的总分。
+Division of labor (key design):
+  * Multiple-choice / true-false / fill-in-the-blank — deterministic rules in services.grading_rules;
+    **the model is never involved in scoring**, so scores are fully reproducible.
+  * Short-answer — scored by the model against the rubric, but it must return awarded_marks and
+    score_basis; questions without a rubric are rejected at the Examiner stage and never reach here.
+  * Totals are always recomputed by code (GradingReport.recompute); the model's total is not trusted.
 """
 
 from __future__ import annotations
@@ -41,17 +41,17 @@ Runner = Callable[[str, str], str]
 
 ROLE = "Grading Teacher"
 GOAL = (
-    "严格依据评分规则批改答案，给出可解释的分数："
-    "客观题按明确规则判定，简答题按得分点给部分分。"
+    "Grade answers strictly against the grading rubric and give explainable scores: "
+    "objective questions are decided by explicit rules, and short answers receive partial credit by scoring point."
 )
 BACKSTORY = (
-    "你是阅卷经验丰富的老师，分数给得有依据，"
-    "并且能把学生错在哪里讲清楚，从不凭感觉给分。"
+    "You are an experienced grader whose scores are always justified, "
+    "and you can clearly explain where the student went wrong — you never grade by gut feeling."
 )
 
 
 class GradingTeacher:
-    """批改老师。"""
+    """The grading teacher."""
 
     def __init__(self, runner: Runner | None = None) -> None:
         self._runner = runner
@@ -71,7 +71,7 @@ class GradingTeacher:
         outline: CourseOutline | None = None,
         with_recommendations: bool = True,
     ) -> GradingReport:
-        """批改整份试卷。"""
+        """Grade the whole exam."""
         internal.assert_consistent(public)
         answers = {str(k): str(v) for k, v in (answers or {}).items()}
 
@@ -80,8 +80,8 @@ class GradingTeacher:
 
         for question in public.questions:
             secret = internal.by_id(question.question_id)
-            if secret is None:  # assert_consistent 已保证不会发生
-                raise AgentOutputError(f"缺少内部答案：{question.question_id}")
+            if secret is None:  # assert_consistent guarantees this cannot happen
+                raise AgentOutputError(f"Missing internal answer: {question.question_id}")
 
             user_answer = (answers.get(question.question_id) or "").strip()
             grade, source = self._grade_one(question, secret, user_answer)
@@ -108,7 +108,7 @@ class GradingTeacher:
             report.recommendations = build_recommendations(report.weak_points, outline)
 
         logger.info(
-            "批改完成：%d 题，得分 %s/%s（%s 分），薄弱点 %d 个",
+            "Grading complete: %d questions, score %s/%s (%s points), %d weak points",
             len(grades),
             report.awarded_total,
             report.raw_total,
@@ -124,8 +124,8 @@ class GradingTeacher:
         secret: ExamQuestionInternal,
         user_answer: str,
     ) -> tuple[QuestionGrade, str]:
-        """批改单题，返回 (成绩, 批改来源)。"""
-        # 1) 未作答：任何题型都直接 0 分，不浪费一次模型调用
+        """Grade a single question and return (grade, grading source)."""
+        # 1) Unanswered: 0 points for every question type; saves a model call
         if not user_answer:
             return (
                 QuestionGrade(
@@ -135,13 +135,13 @@ class GradingTeacher:
                     full_marks=question.marks,
                     awarded_marks=0.0,
                     grading_status=GradingStatus.UNANSWERED,
-                    explanation=f"未作答。参考答案：{secret.standard_answer}",
+                    explanation=f"Unanswered. Reference answer: {secret.standard_answer}",
                     knowledge_point=question.knowledge_point,
                 ),
                 "unanswered",
             )
 
-        # 2) 客观题：确定性规则
+        # 2) Objective questions: deterministic rules
         if is_objective(question.question_type):
             result = grade_objective(question, secret, user_answer)
             status = GradingStatus.CORRECT if result.correct else GradingStatus.INCORRECT
@@ -155,12 +155,12 @@ class GradingTeacher:
                     grading_status=status,
                     explanation=result.explanation,
                     knowledge_point=question.knowledge_point,
-                    score_basis="客观题按标准答案精确匹配",
+                    score_basis="Objective question graded by exact match against the standard answer",
                 ),
                 "rule",
             )
 
-        # 3) 简答题：模型 + 评分规则
+        # 3) Short answer: model + grading rubric
         return self._grade_short_answer(question, secret, user_answer)
 
     # ------------------------------------------------------------------
@@ -176,7 +176,7 @@ class GradingTeacher:
         try:
             payload = extract_json(self._get_runner()(description, expected))
         except Exception as exc:  # noqa: BLE001
-            logger.warning("简答题批改失败，标记为待人工复核：%s", exc)
+            logger.warning("Short-answer grading failed; marking for manual review: %s", exc)
             return (
                 QuestionGrade(
                     question_id=question.question_id,
@@ -186,21 +186,21 @@ class GradingTeacher:
                     awarded_marks=0.0,
                     grading_status=GradingStatus.INCORRECT,
                     explanation=(
-                        "自动批改未返回可用结果，本题暂记 0 分，建议人工复核。"
-                        f"（原因：{type(exc).__name__}）"
+                        "Automatic grading returned no usable result. This question is provisionally scored 0; manual review is recommended. "
+                        f"(Reason: {type(exc).__name__})"
                     ),
                     knowledge_point=question.knowledge_point,
-                    score_basis="自动批改失败",
+                    score_basis="Automatic grading failed",
                 ),
                 "llm_failed",
             )
 
         if not isinstance(payload, dict):
-            raise AgentOutputError("简答题批改输出不是对象")
+            raise AgentOutputError("Short-answer grading output is not an object")
 
         awarded = self._clamp_award(payload.get("awarded_marks"), question.marks)
         status = self._normalize_status(payload.get("grading_status"), awarded, question.marks)
-        explanation = str(payload.get("explanation") or "").strip() or "（模型未给出解释）"
+        explanation = str(payload.get("explanation") or "").strip() or "(The model gave no explanation)"
         score_basis = str(payload.get("score_basis") or "").strip() or None
 
         return (
@@ -240,7 +240,7 @@ class GradingTeacher:
         }
         if text in mapping:
             return mapping[text]
-        # 模型没给或给错时，按分数反推
+        # If the model omitted or misspelled it, infer from the score
         if awarded >= float(full_marks):
             return GradingStatus.CORRECT
         if awarded > 0:

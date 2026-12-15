@@ -1,10 +1,10 @@
-"""出题考官的结构化输出模型。
+"""Structured output models for the Examiner.
 
-核心约束（本阶段最关键的安全要求）：
-  * ExamPublicData 只含用户可见信息，绝不包含 standard_answer / grading_rubric。
-  * ExamInternalData 保存答案与评分规则，只在服务端流转、只落库不返回前端。
+Core constraints (the most critical security requirement of this phase):
+  * ExamPublicData contains only user-visible information; it never includes standard_answer / grading_rubric.
+  * ExamInternalData stores answers and grading rubrics; it flows only server-side and is persisted but never returned to the front end.
 
-两者通过 `ExamInternalData.assert_consistent(public)` 互相校验，防止错配。
+The two are cross-validated via `ExamInternalData.assert_consistent(public)` to prevent mismatches.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ class Difficulty(str, Enum):
     HARD = "hard"
 
 
-#: 中文/别名 → 枚举
+#: Aliases (including Chinese) -> enum
 _QUESTION_TYPE_ALIASES = {
     "single_choice": QuestionType.MULTIPLE_CHOICE,
     "choice": QuestionType.MULTIPLE_CHOICE,
@@ -50,7 +50,7 @@ _QUESTION_TYPE_ALIASES = {
 
 
 class ExamSettings(BaseModel):
-    """用户可配置的出题参数。"""
+    """User-configurable exam parameters."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -65,14 +65,14 @@ class ExamSettings(BaseModel):
     )
     difficulty: Difficulty = Difficulty.MEDIUM
     total_marks: int | None = Field(
-        default=None, description="不指定时按每题 marks 累加"
+        default=None, description="When not specified, sums the marks of each question"
     )
 
     @field_validator("question_types", mode="before")
     @classmethod
     def _normalize_types(cls, value: Any) -> Any:
         if value is None:
-            # 未指定 → 四种题型都允许
+            # Not specified → all four question types are allowed
             return [
                 QuestionType.MULTIPLE_CHOICE,
                 QuestionType.TRUE_FALSE,
@@ -100,9 +100,9 @@ class ExamSettings(BaseModel):
 
 
 class ExamQuestionPublic(BaseModel):
-    """发给用户看的题目。**不得包含答案**。"""
+    """A question shown to the user. **Must not contain the answer**."""
 
-    model_config = ConfigDict(extra="forbid")  # 多传字段直接报错，防止答案泄漏
+    model_config = ConfigDict(extra="forbid")  # Any extra field errors out, preventing answer leakage
 
     question_id: str = Field(..., min_length=1)
     question_type: QuestionType
@@ -122,16 +122,16 @@ class ExamQuestionPublic(BaseModel):
 
 
 class ExamQuestionInternal(BaseModel):
-    """内部题目：带标准答案与评分规则。"""
+    """Internal question: includes the standard answer and grading rubric."""
 
     model_config = ConfigDict(extra="ignore")
 
     question_id: str = Field(..., min_length=1)
     standard_answer: str = Field(..., min_length=1)
     grading_rubric: str = Field(..., min_length=1)
-    #: 可接受的等价答案（填空/判断用），命中任一即算对
+    #: Acceptable equivalent answers (for fill-in/true-false); matching any one counts as correct
     accepted_answers: list[str] = Field(default_factory=list)
-    #: 该题中的得分点，用于简答题部分给分
+    #: Scoring points for this question, used for short-answer partial credit
     scoring_points: list[str] = Field(default_factory=list)
 
     @field_validator("standard_answer", "grading_rubric", mode="before")
@@ -143,12 +143,12 @@ class ExamQuestionInternal(BaseModel):
 
 
 class ExamPublicData(BaseModel):
-    """公开试卷。"""
+    """Public exam paper."""
 
     model_config = ConfigDict(extra="ignore")
 
     exam_id: str
-    title: str = "复习测验"
+    title: str = "Review Quiz"
     difficulty: Difficulty = Difficulty.MEDIUM
     total_marks: float = 0.0
     questions: list[ExamQuestionPublic] = Field(default_factory=list)
@@ -161,7 +161,7 @@ class ExamPublicData(BaseModel):
         return [q.question_id for q in self.questions]
 
     def to_public_dict(self) -> dict[str, Any]:
-        """明确的白名单导出：只有这里列出的字段能离开服务端。"""
+        """Explicit whitelist export: only the fields listed here may leave the server."""
         return {
             "exam_id": self.exam_id,
             "title": self.title,
@@ -184,7 +184,7 @@ class ExamPublicData(BaseModel):
 
 
 class ExamInternalData(BaseModel):
-    """内部试卷：答案 + 评分规则。"""
+    """Internal exam paper: answers + grading rubrics."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -198,14 +198,14 @@ class ExamInternalData(BaseModel):
         return None
 
     def assert_consistent(self, public: ExamPublicData) -> None:
-        """确保内部试卷与公开试卷是同一套题。"""
+        """Ensure the internal and public papers are the same set of questions."""
         public_ids = set(public.question_ids())
         internal_ids = {q.question_id for q in self.questions}
         if public_ids != internal_ids:
             missing = public_ids - internal_ids
             extra = internal_ids - public_ids
             raise ValueError(
-                f"公开试卷与内部试卷不匹配：缺答案 {sorted(missing)}，多余 {sorted(extra)}"
+                f"Public and internal papers do not match: missing answers {sorted(missing)}, extra {sorted(extra)}"
             )
 
 

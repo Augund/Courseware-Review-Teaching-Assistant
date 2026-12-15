@@ -1,25 +1,26 @@
-"""扫码绑定设备的业务层。
+"""Business layer for QR-code device binding.
 
-完整流程（电脑端与手机端是两个独立的 Streamlit 会话）：
+Complete flow (the desktop and phone are two independent Streamlit sessions):
 
-  电脑（已认证设备）                     手机（未绑定）
+  Desktop (authenticated device)          Phone (unbound)
   --------------------------------      ------------------------------
-  1. request_ticket()  → 二维码/链接
-  2. 轮询 status()
-                                        3. 扫码打开链接 → inspect_ticket()
-                                        4. submit_request() → 状态 requested
-                                                                            （手机得到 claim_secret）
-  5. approve()  → 状态 approved
-                                        6. claim() → 新 Device Token → 已绑定
-  7. 轮询 status() → consumed
+  1. request_ticket()  → QR code / link
+  2. Poll status()
+                                        3. Scan the link → inspect_ticket()
+                                        4. submit_request() → state requested
+                                                (phone gets claim_secret)
+  5. approve()  → state approved
+                                        6. claim() → new Device Token → bound
+  7. Poll status() → consumed
 
-安全要点：
-  * 二维码（链接）里只有一次性票据，**不含** Owner Key / Device Token；
-  * 票据 5 分钟过期、只能用一次；
-  * 光有二维码不能完成绑定：必须由发起绑定的电脑审批；
-  * 批准后真正领 Token 还需要只存在于手机浏览器会话里的 claim secret；
-  * 每台新设备都会得到**独立的** Device Token，与电脑的 Token 无关；
-  * 任何时刻都可以取消/撤销，撤销设备会连带作废它发起的票据。
+Security points:
+  * The QR code (link) contains only a one-time ticket, **never** the Owner Key / Device Token;
+  * The ticket expires in 5 minutes and can be used only once;
+  * A QR code alone cannot complete binding: the desktop that initiated binding must approve it;
+  * After approval, actually claiming the Token also requires the claim secret that exists only in the
+    phone browser session;
+  * Each new device gets an **independent** Device Token, unrelated to the desktop's Token;
+  * Binding can be cancelled/reverted at any time, and revoking a device invalidates the tickets it initiated.
 """
 
 from __future__ import annotations
@@ -48,28 +49,28 @@ from database.supabase_client import ValidationError
 
 logger = logging.getLogger(__name__)
 
-#: 查询参数名（手机扫码打开的链接形如 ?bind_ticket=bt_xxx）
+#: Query parameter name (the phone opens a link like ?bind_ticket=bt_xxx)
 QUERY_PARAM = "bind_ticket"
 
-#: 用户可见的错误文案（避免泄露内部细节，也避免暗示“票据是否存在”）
-MSG_INVALID = "绑定链接无效或已过期，请在电脑上重新生成二维码。"
-MSG_EXHAUSTED = "绑定请求过多，请稍后再试或先在电脑上取消旧二维码。"
+#: User-visible error messages (avoid leaking internal details, and avoid hinting whether a ticket exists)
+MSG_INVALID = "The binding link is invalid or has expired. Please generate a new QR code on the desktop."
+MSG_EXHAUSTED = "Too many binding requests. Please try again later or cancel an old QR code on the desktop first."
 
 
 class BindingError(RuntimeError):
-    """扫码绑定失败（可直接展示给用户）。"""
+    """QR-code binding failed (safe to show to the user)."""
 
 
 @dataclass(frozen=True)
 class TicketHandle:
-    """电脑端创建票据后拿到的东西。raw_ticket 只用于拼二维码。"""
+    """What the desktop gets after creating a ticket. raw_ticket is used only to build the QR code."""
 
     ticket_id: str
     raw_ticket: str
     url: str
     expires_at: Any
     ttl_seconds: int
-    #: 链接基地址的来源：explicit / config / detected / detected-lan / none
+    #: Source of the link's base address: explicit / config / detected / detected-lan / none
     url_source: str = "explicit"
 
     def remaining_seconds(self, *, now: datetime | None = None) -> int:
@@ -77,11 +78,11 @@ class TicketHandle:
 
 
 # ---------------------------------------------------------------------------
-# 二维码地址（自动推断，无需手工配置 APP_BASE_URL）
+# QR link address (auto-inferred, no manual APP_BASE_URL configuration needed)
 # ---------------------------------------------------------------------------
-#: 手机/其它设备打不开的地址特征
+#: Address characteristics that a phone / other device cannot open
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1")
-#: 非公网、但局域网内可访问的地址前缀（RFC1918 / 链路本地）
+#: Non-public but LAN-reachable address prefixes (RFC1918 / link-local)
 _PRIVATE_PREFIXES = (
     "10.",
     "192.168.",
@@ -94,7 +95,7 @@ _PRIVATE_PREFIXES = (
 
 
 def _split_host(url: str) -> str | None:
-    """取出 URL 的 host（不含端口）。"""
+    """Extract the URL's host (without port)."""
     try:
         parsed = urlsplit(url)
     except Exception:  # noqa: BLE001
@@ -103,7 +104,7 @@ def _split_host(url: str) -> str | None:
 
 
 def is_local_host(host: str | None) -> bool:
-    """localhost / 127.0.0.1 / 0.0.0.0 这类“只有本机能访问”的地址。"""
+    """Whether the host is a "this machine only" address such as localhost / 127.0.0.1 / 0.0.0.0."""
     value = (host or "").strip().lower()
     if not value:
         return True
@@ -113,17 +114,17 @@ def is_local_host(host: str | None) -> bool:
 
 
 def is_private_host(host: str | None) -> bool:
-    """局域网地址（手机通常能访问，外网不能）。"""
+    """Whether the host is a LAN address (usually reachable from a phone, not from the internet)."""
     value = (host or "").strip().lower()
     return any(value.startswith(prefix) for prefix in _PRIVATE_PREFIXES)
 
 
 def browser_base_url() -> str | None:
-    """从当前浏览器请求里取应用地址（scheme + host + path）。
+    """Get the application address (scheme + host + path) from the current browser request.
 
-    Streamlit ≥ 1.37 提供 `st.context.url`，它就是用户浏览器地址栏里的地址，
-    因此 Cloud 部署、局域网访问都能直接拿到正确域名，**不需要手工配置**。
-    非 Streamlit 运行期或旧版本返回 None。
+    Streamlit ≥ 1.37 provides `st.context.url`, which is the address in the user's browser bar,
+    so Cloud deployments and LAN access both get the right domain **without manual configuration**.
+    Returns None outside Streamlit or on old versions.
     """
     try:
         import streamlit as st
@@ -148,7 +149,7 @@ def browser_base_url() -> str | None:
 
 
 def detect_lan_ip() -> str | None:
-    """探测本机在局域网中的 IP（UDP connect 只选路由，不真正发包）。"""
+    """Detect this machine's LAN IP (UDP connect only selects a route and sends no packets)."""
     import socket
 
     sock = None
@@ -159,7 +160,7 @@ def detect_lan_ip() -> str | None:
         candidate = sock.getsockname()[0]
         if candidate and not is_local_host(candidate):
             return candidate
-    except Exception:  # noqa: BLE001 - 无网络时回退到枚举
+    except Exception:  # noqa: BLE001 - fall back to enumeration when offline
         pass
     finally:
         try:
@@ -179,14 +180,14 @@ def detect_lan_ip() -> str | None:
 
 
 def resolve_base_url(explicit: str | None = None) -> tuple[str | None, str]:
-    """按优先级确定扫码链接基地址，返回 `(base_url, source)`。
+    """Determine the QR link's base address by priority and return `(base_url, source)`.
 
-    1. 调用方显式传入（测试/特殊场景）
-    2. Secrets 里的 `APP_BASE_URL`（仍支持，但**不再是必需**）
-    3. 当前浏览器访问地址 `st.context.url`（Cloud 与局域网访问都正确）
-    4. 若第 3 步是 localhost → 换成服务器探测到的局域网 IP
+    1. Passed explicitly by the caller (tests / special cases)
+    2. `APP_BASE_URL` in Secrets (still supported, but **no longer required**)
+    3. The current browser address `st.context.url` (correct for both Cloud and LAN access)
+    4. If step 3 is localhost → replace it with the server-detected LAN IP
 
-    `base_url` 为 None 表示确实无法确定（例如命令行环境）。
+    A `base_url` of None means it truly cannot be determined (e.g. a command-line environment).
     """
     base = (explicit or "").strip()
     if base:
@@ -217,7 +218,7 @@ def build_bind_url(
     base_url: str | None = None,
     resolved: tuple[str | None, str] | None = None,
 ) -> str:
-    """把票据拼成扫码地址（显式 > 配置 > 浏览器地址自动推断）。"""
+    """Assemble the ticket into a scan URL (explicit > config > browser address auto-inference)."""
     base, _source = resolved if resolved is not None else resolve_base_url(base_url)
     suffix = "?" + urlencode({QUERY_PARAM: raw_ticket})
     if not base:
@@ -226,7 +227,7 @@ def build_bind_url(
 
 
 def is_reachable_by_phone(url: str) -> bool:
-    """粗判：localhost / 127.0.0.1 之类的地址手机打不开。"""
+    """Rough check: a phone cannot open addresses like localhost / 127.0.0.1."""
     lowered = (url or "").lower()
     if not lowered.startswith("http"):
         return False
@@ -234,27 +235,27 @@ def is_reachable_by_phone(url: str) -> bool:
 
 
 def extract_ticket(raw: str | None) -> str | None:
-    """从查询参数里取出并校验票据格式。"""
+    """Extract and validate the ticket format from the query parameter."""
     value = (raw or "").strip()
     return value if looks_like_bind_ticket(value) else None
 
 
 # ---------------------------------------------------------------------------
-# 1. 电脑端：创建票据
+# 1. Desktop: create a ticket
 # ---------------------------------------------------------------------------
 def request_ticket(
     ctx: OwnerContext,
     *,
     base_url: str | None = None,
 ) -> TicketHandle:
-    """已认证设备发起绑定请求，生成一次性票据。"""
+    """An authenticated device starts a binding request and generates a one-time ticket."""
     ensure_authenticated(ctx)
     if not ctx.device_id:
-        raise AuthRequiredError("当前设备没有设备凭据，无法发起扫码绑定")
+        raise AuthRequiredError("The current device has no device credential and cannot start QR binding")
 
     settings = get_settings()
     if tickets.count_active(ctx.owner_id) >= settings.bind_ticket_active_limit:
-        # 自动清理最旧的未使用票据，避免用户被自己卡住
+        # Automatically cancel the oldest unused ticket so the user is not blocked by themselves
         _cancel_oldest_active(ctx)
         if tickets.count_active(ctx.owner_id) >= settings.bind_ticket_active_limit:
             raise BindingError(MSG_EXHAUSTED)
@@ -276,7 +277,7 @@ def request_ticket(
         url_source=resolved[1],
     )
     logger.info(
-        "已生成扫码绑定票据：owner=%s device=%s ticket=%s",
+        "QR binding ticket created: owner=%s device=%s ticket=%s",
         ctx.owner_id,
         ctx.device_id,
         handle.ticket_id,
@@ -295,15 +296,15 @@ def _cancel_oldest_active(ctx: OwnerContext) -> None:
     oldest = sorted(rows, key=lambda r: str(r.get("created_at") or ""))[0]
     try:
         tickets.mark_cancelled(ctx.owner_id, oldest["id"])
-    except Exception as exc:  # noqa: BLE001 - 清理失败不阻断主流程
-        logger.warning("取消旧票据失败：%s", exc)
+    except Exception as exc:  # noqa: BLE001 - cleanup failure does not block the main flow
+        logger.warning("Failed to cancel old ticket: %s", exc)
 
 
 # ---------------------------------------------------------------------------
-# 2. 电脑端：查询状态（轮询）
+# 2. Desktop: query status (polling)
 # ---------------------------------------------------------------------------
 def status(ctx: OwnerContext, ticket_id: str) -> dict[str, Any] | None:
-    """返回脱敏状态；票据不属于当前 Owner 时抛 PermissionDeniedError。"""
+    """Return a sanitized status; raises PermissionDeniedError when the ticket is not the current Owner's."""
     ensure_authenticated(ctx)
     try:
         row = tickets.get_for_owner(ctx.owner_id, ticket_id)
@@ -312,7 +313,7 @@ def status(ctx: OwnerContext, ticket_id: str) -> dict[str, Any] | None:
     if row is None:
         return None
 
-    # 过期就把状态就地推进成 expired，UI 不必自己判断时间
+    # If expired, advance the state to expired in place so the UI need not check time itself
     if row.get("state") in tickets.ACTIVE_STATES and _is_past(row.get("expires_at")):
         tickets.expire_stale(ctx.owner_id)
         row = tickets.get_for_owner(ctx.owner_id, ticket_id) or row
@@ -324,59 +325,59 @@ def status(ctx: OwnerContext, ticket_id: str) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
-# 3. 电脑端：批准 / 拒绝 / 取消
+# 3. Desktop: approve / reject / cancel
 # ---------------------------------------------------------------------------
 def approve(ctx: OwnerContext, ticket_id: str) -> dict[str, Any]:
-    """批准手机的绑定申请（只能操作自己 Owner 的票据）。"""
+    """Approve the phone's binding request (only for the current Owner's tickets)."""
     ensure_authenticated(ctx)
     row = _require_own_ticket(ctx, ticket_id)
     if row.get("state") == tickets.STATE_APPROVED:
-        return tickets.public_ticket_view(row)  # 幂等
+        return tickets.public_ticket_view(row)  # idempotent
     if _is_past(row.get("expires_at")):
         tickets.expire_stale(ctx.owner_id)
-        raise BindingError("二维码已过期，请重新生成。")
+        raise BindingError("The QR code has expired. Please generate a new one.")
 
     updated = tickets.mark_approved(ctx.owner_id, ticket_id)
     if updated is None:
-        raise BindingError("当前状态无法批准（可能手机尚未申请，或票据已失效）。")
-    logger.info("已批准扫码绑定：owner=%s ticket=%s", ctx.owner_id, ticket_id)
+        raise BindingError("Cannot approve in the current state (the phone may not have requested yet, or the ticket is invalid).")
+    logger.info("QR binding approved: owner=%s ticket=%s", ctx.owner_id, ticket_id)
     return tickets.public_ticket_view(updated)
 
 
 def reject(ctx: OwnerContext, ticket_id: str) -> dict[str, Any] | None:
-    """拒绝申请 / 撤回已批准但手机还没领取的票据。"""
+    """Reject a request / revert a ticket that was approved but not yet claimed by the phone."""
     ensure_authenticated(ctx)
     _require_own_ticket(ctx, ticket_id)
     updated = tickets.mark_rejected(ctx.owner_id, ticket_id)
     if updated is None:
-        raise BindingError("该申请已处理，无需再拒绝。")
-    logger.info("已拒绝扫码绑定：owner=%s ticket=%s", ctx.owner_id, ticket_id)
+        raise BindingError("This request has already been handled; no need to reject it again.")
+    logger.info("QR binding rejected: owner=%s ticket=%s", ctx.owner_id, ticket_id)
     return tickets.public_ticket_view(updated)
 
 
 def cancel(ctx: OwnerContext, ticket_id: str) -> dict[str, Any] | None:
-    """作废票据（即使手机已经拿到链接也无法再绑定）。"""
+    """Invalidate the ticket (even if the phone already has the link, it can no longer bind)."""
     ensure_authenticated(ctx)
     _require_own_ticket(ctx, ticket_id)
     updated = tickets.mark_cancelled(ctx.owner_id, ticket_id)
-    logger.info("已取消扫码绑定：owner=%s ticket=%s", ctx.owner_id, ticket_id)
+    logger.info("QR binding cancelled: owner=%s ticket=%s", ctx.owner_id, ticket_id)
     return tickets.public_ticket_view(updated)
 
 
 def _require_own_ticket(ctx: OwnerContext, ticket_id: str) -> dict[str, Any]:
     row = tickets.get_for_owner(ctx.owner_id, ticket_id)
     if row is None:
-        # 不区分「不存在」与「别人的」，避免枚举
-        raise PermissionDeniedError("绑定请求不存在或无权访问")
+        # Do not distinguish "does not exist" from "someone else's", to avoid enumeration
+        raise PermissionDeniedError("The binding request does not exist or is not accessible")
     return row
 
 
 # ---------------------------------------------------------------------------
-# 4. 手机端：查看票据
+# 4. Phone: inspect the ticket
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class TicketPreview:
-    """手机端看到的脱敏信息（不含任何敏感数据）。"""
+    """Sanitized information shown on the phone (contains no sensitive data)."""
 
     ticket_id: str
     raw_ticket: str
@@ -393,7 +394,7 @@ class TicketPreview:
 
 
 def inspect_ticket(raw_ticket: str) -> TicketPreview:
-    """手机扫码后打开页面时调用：校验存在 / 未过期 / 未被使用。"""
+    """Called when the page opens after the phone scans: validate existence / not expired / not used."""
     raw = extract_ticket(raw_ticket)
     if raw is None:
         raise BindingError(MSG_INVALID)
@@ -406,7 +407,7 @@ def inspect_ticket(raw_ticket: str) -> TicketPreview:
     remaining = remaining_seconds(row.get("expires_at"))
 
     if state == tickets.STATE_CONSUMED:
-        raise BindingError("这个绑定链接已经使用过了，请重新生成二维码。")
+        raise BindingError("This binding link has already been used. Please generate a new QR code.")
     if state in tickets.FINAL_STATES or remaining <= 0:
         raise BindingError(MSG_INVALID)
 
@@ -426,10 +427,10 @@ def inspect_ticket(raw_ticket: str) -> TicketPreview:
 
 
 def _owner_display(owner_id: str | None) -> str:
-    """只暴露脱敏后的 Owner 标识，不返回任何 Key/hash。"""
+    """Expose only a sanitized Owner identifier; never return any Key/hash."""
     value = str(owner_id or "")
     if len(value) <= 8:
-        return "个人复习空间"
+        return "Personal study space"
     return f"Owner {value[:8]}…"
 
 
@@ -442,11 +443,11 @@ def _device_display(device_id: Any, owner_id: Any) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# 5. 手机端：提交申请
+# 5. Phone: submit the request
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class RequestResult:
-    """申请成功后返回给手机的会话凭证（只存 session_state）。"""
+    """Session credential returned to the phone after a successful request (stored only in session_state)."""
 
     ticket_id: str
     raw_ticket: str
@@ -460,11 +461,11 @@ def submit_request(
     *,
     user_agent: str | None = None,
 ) -> RequestResult:
-    """手机端申请绑定：状态 pending → requested，并返回 claim secret。
+    """Phone submits a binding request: state pending → requested, returning the claim secret.
 
-    **先校验票据本身**：格式 → 存在 → 状态仍为 pending → 未过期。
-    （过期检查必须在这里做：数据库的条件更新只看 `state='pending'`，
-      并不会自动判断 `expires_at`，否则过期票据仍能申请成功。）
+    **Validate the ticket itself first**: format → existence → state still pending → not expired.
+    (The expiry check must happen here: the database's conditional update only looks at `state='pending'`
+    and does not evaluate `expires_at`, so an expired ticket could otherwise still succeed.)
     """
     raw = extract_ticket(raw_ticket)
     if raw is None:
@@ -472,9 +473,9 @@ def submit_request(
 
     name = (device_name or "").strip()
     if not name:
-        raise ValidationError("请填写这台设备的名称")
+        raise ValidationError("Please enter a name for this device")
     if len(name) > device_repository.DEVICE_NAME_MAX:
-        raise ValidationError(f"设备名称不能超过 {device_repository.DEVICE_NAME_MAX} 个字符")
+        raise ValidationError(f"The device name cannot exceed {device_repository.DEVICE_NAME_MAX} characters")
 
     ticket_hash = hash_token(raw)
     row = tickets.get_by_hash(ticket_hash)
@@ -483,12 +484,12 @@ def submit_request(
     if row.get("state") != tickets.STATE_PENDING:
         raise BindingError(MSG_INVALID)
     if remaining_seconds(row.get("expires_at")) <= 0:
-        # 顺手把过期状态落库，让电脑端/后续查询看到 consistent 的状态
+        # Also persist the expired state so the desktop / later queries see a consistent state
         try:
             tickets.expire_stale(row.get("owner_id") or "")
-        except Exception:  # noqa: BLE001 - 清理失败不掩盖“已过期”这一事实
-            logger.debug("标记过期票据失败", exc_info=True)
-        raise BindingError("二维码已过期，请在电脑上重新生成。")
+        except Exception:  # noqa: BLE001 - cleanup failure must not hide the "expired" fact
+            logger.debug("Failed to mark ticket expired", exc_info=True)
+        raise BindingError("The QR code has expired. Please generate a new one on the desktop.")
 
     claim = generate_bind_claim()
     updated = tickets.mark_requested(
@@ -498,9 +499,9 @@ def submit_request(
         user_agent=user_agent,
     )
     if updated is None:
-        raise BindingError("这个绑定链接已被使用或已失效，请在电脑上重新生成二维码。")
+        raise BindingError("This binding link has been used or is invalid. Please generate a new QR code on the desktop.")
 
-    logger.info("收到扫码绑定申请：ticket=%s name=%r", updated.get("id"), name)
+    logger.info("QR binding request received: ticket=%s name=%r", updated.get("id"), name)
     return RequestResult(
         ticket_id=updated["id"],
         raw_ticket=raw,
@@ -510,10 +511,10 @@ def submit_request(
 
 
 # ---------------------------------------------------------------------------
-# 6. 手机端：轮询等待批准
+# 6. Phone: poll for approval
 # ---------------------------------------------------------------------------
 def request_status(raw_ticket: str) -> dict[str, Any]:
-    """手机端查询自己那张票的状态（只返回状态与时间，不返回 owner_id）。"""
+    """Phone queries the status of its own ticket (returns only state and time, not owner_id)."""
     raw = extract_ticket(raw_ticket)
     if raw is None:
         raise BindingError(MSG_INVALID)
@@ -536,10 +537,10 @@ def request_status(raw_ticket: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 7. 手机端：领取新设备 Token
+# 7. Phone: claim the new device Token
 # ---------------------------------------------------------------------------
 def claim(raw_ticket: str, claim_secret: str) -> BindResult:
-    """用 claim secret 把「已批准」的票据换成独立的新设备 Token。"""
+    """Exchange an "approved" ticket for an independent new device Token using the claim secret."""
     raw = extract_ticket(raw_ticket)
     claim_value = (claim_secret or "").strip()
     if raw is None or not looks_like_bind_claim(claim_value):
@@ -553,11 +554,11 @@ def claim(raw_ticket: str, claim_secret: str) -> BindResult:
     )
     if result is None:
         raise BindingError(
-            "还没有被批准，或这个链接已经使用/失效。请在电脑上确认并重新生成二维码。"
+            "Not approved yet, or this link has been used/expired. Please confirm and generate a new QR code on the desktop."
         )
 
     logger.info(
-        "扫码绑定成功：owner=%s device=%s name=%r",
+        "QR binding succeeded: owner=%s device=%s name=%r",
         result["owner_id"],
         result["device_id"],
         result["device_name"],
@@ -565,13 +566,13 @@ def claim(raw_ticket: str, claim_secret: str) -> BindResult:
     return BindResult(
         owner_id=result["owner_id"],
         device_id=result["device_id"],
-        device_name=result["device_name"] or "扫码设备",
+        device_name=result["device_name"] or "Scanned device",
         device_token=token,
     )
 
 
 # ---------------------------------------------------------------------------
-# 8. 手机端：取消
+# 8. Phone: cancel
 # ---------------------------------------------------------------------------
 def cancel_from_phone(raw_ticket: str) -> bool:
     raw = extract_ticket(raw_ticket)
@@ -581,19 +582,19 @@ def cancel_from_phone(raw_ticket: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# 9. 撤销设备时连带作废票据
+# 9. Invalidate tickets when a device is revoked
 # ---------------------------------------------------------------------------
 def on_device_revoked(owner_id: str, device_id: str) -> int:
-    """撤销设备后调用：作废它发起的未完成票据。"""
+    """Called after a device is revoked: invalidate the unfinished tickets it initiated."""
     try:
         return tickets.cancel_active_for_device(owner_id, device_id)
-    except Exception as exc:  # noqa: BLE001 - 作废失败不应阻断撤销本身
-        logger.warning("作废设备票据失败：%s", exc)
+    except Exception as exc:  # noqa: BLE001 - cancellation failure must not block the revocation itself
+        logger.warning("Failed to invalidate device tickets: %s", exc)
         return 0
 
 
 # ---------------------------------------------------------------------------
-# 工具
+# Utilities
 # ---------------------------------------------------------------------------
 def _parse(value: Any) -> datetime | None:
     if value is None:
@@ -610,7 +611,7 @@ def _parse(value: Any) -> datetime | None:
 
 
 def remaining_seconds(expires_at: Any, *, now: datetime | None = None) -> int:
-    """距过期还剩多少秒（已过期返回 0）。"""
+    """Seconds remaining until expiry (0 if already expired)."""
     parsed = _parse(expires_at)
     if parsed is None:
         return 0
@@ -624,7 +625,7 @@ def _is_past(value: Any) -> bool:
 
 
 def format_remaining(seconds: int) -> str:
-    """把秒数格式化为 mm:ss。"""
+    """Format seconds as mm:ss."""
     total = max(0, int(seconds))
     return f"{total // 60:02d}:{total % 60:02d}"
 

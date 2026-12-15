@@ -1,1 +1,1 @@
-"""ui 包：Streamlit 界面组件（第二阶段仅身份相关页面，不含聊天主界面）。"""
+"""ui package: Streamlit UI components (Phase 2 only has identity-related pages, no main chat UI yet)."""

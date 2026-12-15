@@ -1,9 +1,9 @@
-"""主聊天页：消息流 + 阶段面板 + 输入框。
+"""Main chat page: message stream + stage panel + input box.
 
-状态管理原则：
-  * 长期数据全部在 Supabase，每次 rerun 重新读；
-  * `st.session_state` 只存 UI 选择（当前会话、上传去重签名、提交防抖标记）；
-  * 不缓存 CrewAI Flow / Agent 实例，避免多标签页共享可变状态。
+State management principles:
+  * Long-lived data all lives in Supabase and is re-read on every rerun;
+  * `st.session_state` holds only UI choices (current session, upload dedup signature, submit debounce flag);
+  * CrewAI Flow / Agent instances are not cached, avoiding shared mutable state across tabs.
 """
 
 from __future__ import annotations
@@ -39,12 +39,12 @@ _UPLOAD_SIG_KEY = "_last_upload_sig"
 _ASK_MODE_KEY = "ask_mode"
 _VIEW_ATTEMPT_KEY = "_view_attempt_id"
 
-_RETAKE_PATTERNS = ("重新出题", "再来一套", "再出一套", "another quiz", "new quiz", "重新测验")
-_WEAK_PATTERNS = ("错题", "薄弱", "review my mistakes", "重练", "再练错题", "只练错")
+_RETAKE_PATTERNS = ("another quiz", "new quiz", "retake", "regenerate")
+_WEAK_PATTERNS = ("mistakes", "weak points", "practice mistakes", "retry wrong")
 
 
 # ---------------------------------------------------------------------------
-# 入口
+# Entry point
 # ---------------------------------------------------------------------------
 def render_chat_page(ctx: OwnerContext) -> None:
     session_id = render_sidebar(ctx)
@@ -73,29 +73,29 @@ def render_chat_page(ctx: OwnerContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 顶部
+# Header
 # ---------------------------------------------------------------------------
 def _render_header(session: dict) -> None:
     st.markdown(f"### 💬 {session['title']}")
-    st.caption(f"创建于 {fmt_dt(session.get('created_at'))} · 更新于 {fmt_dt(session.get('updated_at'))}")
+    st.caption(f"Created {fmt_dt(session.get('created_at'))} · Updated {fmt_dt(session.get('updated_at'))}")
 
 
 def _render_uploader(ctx: OwnerContext, session_id: str) -> None:
-    with st.expander("📤 上传课件（PDF / DOCX / PPTX / TXT / MD）", expanded=False):
+    with st.expander("📤 Upload courseware (PDF / DOCX / PPTX / TXT / MD)", expanded=False):
         uploaded = st.file_uploader(
-            "选择课件文件",
+            "Choose a courseware file",
             type=["pdf", "docx", "pptx", "txt", "md"],
             key=f"uploader_{session_id}",
             label_visibility="collapsed",
         )
-        st.caption("文件会上传到 Supabase 私有存储，不会保存在 Streamlit 本地磁盘。")
+        st.caption("Files are uploaded to private Supabase storage and are not saved on the local Streamlit disk.")
         if uploaded is not None:
             _render_pending_file_info(uploaded)
             _handle_upload(ctx, session_id, uploaded)
 
 
 def _render_pending_file_info(uploaded) -> None:
-    """显示待上传文件大小，以及是否放得下（不写任何数据）。"""
+    """Show the pending file's size and whether it fits (writes no data)."""
     size = int(getattr(uploaded, "size", 0) or 0)
     if size <= 0:
         try:
@@ -105,24 +105,24 @@ def _render_pending_file_info(uploaded) -> None:
     if size <= 0:
         return
 
-    st.caption(f"📦 待上传：{uploaded.name} · {format_bytes(size)}")
+    st.caption(f"📦 Pending upload: {uploaded.name} · {format_bytes(size)}")
     try:
         message = file_service.check_upload_size(size)
     except Exception as exc:  # noqa: BLE001
-        logger.debug("上传前空间检查失败：%s", exc)
+        logger.debug("Pre-upload space check failed: %s", exc)
         return
     if message:
         st.error(message)
     else:
-        st.caption("空间检查通过 ✅")
+        st.caption("Space check passed ✅")
 
 
 # ---------------------------------------------------------------------------
-# 消息
+# Messages
 # ---------------------------------------------------------------------------
 def _render_messages(messages: list[dict]) -> None:
     if not messages:
-        st.info("还没有消息。上传一份课件，或直接在下面提问。")
+        st.info("No messages yet. Upload a courseware file, or ask a question below.")
         return
 
     for message in messages:
@@ -138,25 +138,25 @@ def _render_messages(messages: list[dict]) -> None:
 def _render_message_badge(message: dict) -> None:
     kind = message.get("message_type") or "text"
     labels = {
-        "outline": "📘 大纲",
-        "quiz": "📝 试卷",
-        "grading": "📊 批改",
-        "system_event": "⚙️ 系统",
+        "outline": "📘 Outline",
+        "quiz": "📝 Quiz",
+        "grading": "📊 Grading",
+        "system_event": "⚙️ System",
     }
     if kind in labels:
         st.caption(f"{labels[kind]} · {fmt_dt(message.get('created_at'))}")
 
 
 # ---------------------------------------------------------------------------
-# 阶段面板
+# Stage panel
 # ---------------------------------------------------------------------------
 def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
     stage = review.current_stage
     review_id = review.review_id or ""
 
-    st.caption(f"当前阶段：{stage_label(stage)}")
+    st.caption(f"Current stage: {stage_label(stage)}")
 
-    # 历史测验入口放在最上面：重练会新建记录，旧试卷必须能重新打开
+    # The history-quiz entry is at the top: retakes create new records, so old papers must be reopenable
     _render_attempt_picker(ctx, session_id, review)
 
     if stage is ReviewStage.AWAITING_OUTLINE_CONFIRM and review.course_outline is not None:
@@ -164,7 +164,7 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
         if action == "start_quiz":
             _do_start_quiz(ctx, session_id, review)
         elif action == "ask":
-            st.info("你可以在下面的输入框里继续提问，随时点「开始测验」即可。")
+            st.info("You can keep asking questions in the input below, and click 'Start quiz' anytime.")
 
     elif stage is ReviewStage.AWAITING_ANSWERS and review.public_exam is not None:
         answers = render_quiz(
@@ -190,36 +190,36 @@ def _render_stage(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -
             elif action == "retake_weak":
                 _do_retake(ctx, session_id, review, weak=True)
         elif review.grading_results is not None:
-            # 兜底：旧记录缺少公开试卷快照时仍能看分数
+            # Fallback: still show the score when a legacy record lacks the public exam snapshot
             render_report(review.grading_results, review_id=review_id)
 
     elif stage is ReviewStage.FAILED:
-        st.error(review.error or "流程中断了，请重新上传课件或新建会话。")
+        st.error(review.error or "The flow was interrupted. Please upload the courseware again or create a new session.")
         if review.public_exam is not None:
-            with st.expander("查看这次测验的原题与已提交答案", expanded=False):
+            with st.expander("View this quiz's questions and submitted answers", expanded=False):
                 render_report(
                     to_public_report(review),
                     review_id=review_id,
                     answers=review.user_answers,
-                    read_only_reason="本次复习已中断，以下为只读回顾。",
+                    read_only_reason="This review was interrupted; the following is a read-only recap.",
                 )
 
     else:
-        st.info(STAGE_HINTS.get(stage.value, "处理中，请稍候…"))
+        st.info(STAGE_HINTS.get(stage.value, "Processing, please wait…"))
 
 
 def _render_grading_or_failed(ctx: OwnerContext, review: ReviewFlowState) -> None:
-    """已提交、尚未批改完成：仍然展示完整原题与用户答案（只读）。
+    """Submitted but not yet graded: still show the full original questions and user answers (read-only).
 
-    这是“题目不能因为阶段变化而消失”的关键分支；批改失败也不会丢题。
+    This is the key branch for "questions should not disappear as the stage changes"; a grading failure never loses questions.
     """
-    st.info(STAGE_HINTS.get(ReviewStage.GRADING.value, "答案已提交，正在批改…"))
+    st.info(STAGE_HINTS.get(ReviewStage.GRADING.value, "Answers submitted, grading…"))
     if review.public_exam is None:
         _render_submitted_answers(review.user_answers)
         return
 
-    st.markdown("### 📄 本次测验原题（只读）")
-    st.caption("答案已提交。批改完成前不显示标准答案与评分规则。")
+    st.markdown("### 📄 This quiz's questions (read-only)")
+    st.caption("Answers submitted. Standard answers and grading rubrics are hidden until grading completes.")
     render_question_review(
         build_question_review_rows(
             review.public_exam.to_public_dict(), review.user_answers, {}
@@ -229,23 +229,23 @@ def _render_grading_or_failed(ctx: OwnerContext, review: ReviewFlowState) -> Non
 
 
 def _render_submitted_answers(answers: dict[str, str]) -> None:
-    """没有试卷快照时的最小兜底：只列出已提交的答案。"""
+    """Minimal fallback when there is no exam snapshot: list only the submitted answers."""
     if not answers:
         return
-    with st.expander("已提交的答案", expanded=False):
+    with st.expander("Submitted answers", expanded=False):
         for question_id, answer in answers.items():
-            st.markdown(f"- `{question_id}`：{answer or '（未作答）'}")
+            st.markdown(f"- `{question_id}`: {answer or '(Unanswered)'}")
 
 
 # ---------------------------------------------------------------------------
-# 历史测验
+# Quiz history
 # ---------------------------------------------------------------------------
 def _render_attempt_picker(
     ctx: OwnerContext,
     session_id: str,
     review: ReviewFlowState,
 ) -> None:
-    """历史测验下拉：查看任意一次已生成的试卷（只读）。"""
+    """History quiz dropdown: view any quiz ever generated (read-only)."""
     attempts = _load_attempts(ctx, session_id)
     if not attempts:
         st.session_state.pop(_VIEW_ATTEMPT_KEY, None)
@@ -256,12 +256,12 @@ def _render_attempt_picker(
     latest_id = attempts[0]["review_id"]
 
     if len(attempts) == 1 and options[0] == review.review_id:
-        return  # 还没有历史测验，不占版面
+        return  # No history quizzes yet; do not take up space
 
     remembered = st.session_state.get(_VIEW_ATTEMPT_KEY)
     index = options.index(remembered) if remembered in options else 0
     chosen = st.selectbox(
-        f"🧭 本次会话的测验记录（共 {len(attempts)} 次）",
+        f"🧭 Quiz history for this session ({len(attempts)} attempts)",
         options=options,
         index=index,
         format_func=lambda rid: labels.get(rid, rid),
@@ -273,24 +273,24 @@ def _render_attempt_picker(
 
     if chosen == latest_id:
         if len(attempts) > 1:
-            st.caption("当前显示最近一次测验；选择其它项可以回看旧试卷。")
+            st.caption("Showing the latest quiz; select another item to review an old paper.")
         return
 
     previous = _load_attempt(ctx, chosen)
     if previous is None:
         return
 
-    st.markdown("### 🕘 历史测验（只读）")
+    st.markdown("### 🕘 Historical quiz (read-only)")
     st.caption(
-        f"{labels.get(chosen, chosen)} · 阶段：{stage_label(previous.current_stage)}"
-        " · 以下内容不会推进当前流程"
+        f"{labels.get(chosen, chosen)} · Stage: {stage_label(previous.current_stage)}"
+        " · This view does not advance the current flow"
     )
     if previous.public_exam is not None:
         render_report(
             to_public_report(previous),
             review_id=chosen,
             answers=previous.user_answers,
-            read_only_reason="历史测验为只读；如需重练，请回到最近一次测验。",
+            read_only_reason="Historical quizzes are read-only; return to the latest quiz to practice again.",
         )
     elif previous.grading_results is not None:
         render_report(previous.grading_results, review_id=chosen)
@@ -298,15 +298,15 @@ def _render_attempt_picker(
 
 def _render_no_review_hint() -> None:
     st.markdown(
-        "#### 开始复习\n"
-        "1. 在「上传课件」里选一份文件\n"
-        "2. AI 会先整理大纲，你确认后再开始测验\n"
-        "3. 答完提交即可看到批改与薄弱知识点"
+        "#### Get started\n"
+        "1. Choose a file in 'Upload courseware'\n"
+        "2. The AI will organize an outline first; confirm it to start the quiz\n"
+        "3. Submit your answers to see grading and weak knowledge points"
     )
 
 
 # ---------------------------------------------------------------------------
-# 上传
+# Upload
 # ---------------------------------------------------------------------------
 def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
     signature = f"{uploaded.name}::{getattr(uploaded, 'size', 0)}"
@@ -317,10 +317,10 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
     try:
         data = uploaded.getvalue()
     except Exception as exc:  # noqa: BLE001
-        st.error(f"读取上传文件失败：{exc}")
+        st.error(f"Failed to read the uploaded file: {exc}")
         return
 
-    # 上传前先检查：超 50 MB 或项目剩余空间不足时直接拒绝，不触碰 Storage
+    # Check first before uploading: reject outright if over 50 MB or the remaining project space is insufficient, without touching Storage
     preflight = file_service.check_upload_size(len(data))
     if preflight:
         st.error(preflight)
@@ -328,70 +328,70 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
 
     service = ReviewService()
     try:
-        with st.status("正在上传并解析课件…", expanded=True) as status:
+        with st.status("Uploading and extracting courseware…", expanded=True) as status:
             record = file_service.upload_courseware(ctx, session_id, uploaded.name, data)
-            status.write(f"已保存：{record['original_filename']}")
+            status.write(f"Saved: {record['original_filename']}")
 
             state = service.start(ctx, session_id)
-            status.write("已创建本次复习")
+            status.write("Review created for this session")
 
             state = service.attach_file(ctx, state, record["id"])
-            status.write(f"已抽取文本：{len(state.extracted_text)} 字符")
+            status.write(f"Text extracted: {len(state.extracted_text)} characters")
 
             chat_service.try_add_message(
-                ctx, session_id, "user", f"📎 上传课件：{record['original_filename']}"
+                ctx, session_id, "user", f"📎 Uploaded courseware: {record['original_filename']}"
             )
 
             if not get_llm_config().is_ready:
-                status.update(label="课件已保存，但未配置模型", state="error")
+                status.update(label="Courseware saved, but no model is configured", state="error")
                 st.error(
-                    "课件已保存，但还没有配置模型，无法生成大纲。"
-                    "请在 Secrets 里设置 OPENAI_API_KEY / OPENAI_MODEL。"
+                    "The courseware was saved, but no model is configured yet, so no outline can be generated. "
+                    "Please set OPENAI_API_KEY / OPENAI_MODEL in Secrets."
                 )
                 return
 
-            status.write("正在生成大纲…")
+            status.write("Generating outline…")
             state = service.generate_outline(ctx, state)
-            status.update(label="大纲已生成", state="complete")
+            status.update(label="Outline generated", state="complete")
 
         if state.course_outline is not None:
             chat_service.try_add_message(
                 ctx, session_id, "assistant", outline_to_markdown(state.course_outline), "outline"
             )
         chat_service.try_add_message(
-            ctx, session_id, "assistant", "大纲已生成，确认是否符合预期；确认后我来出题。"
+            ctx, session_id, "assistant", "The outline is ready. Check whether it matches expectations; confirm and I will create the quiz."
         )
         st.rerun()
 
     except Exception as exc:  # noqa: BLE001
-        logger.exception("课件处理失败")
+        logger.exception("Courseware processing failed")
         message = str(exc)
-        if "空间不足" in message or "超过" in message:
-            st.error(f"课件未能保存：{message}")
+        if "Not enough" in message or "exceeds" in message or "too large" in message:
+            st.error(f"Courseware could not be saved: {message}")
         else:
-            st.error(f"课件处理失败：{message}")
+            st.error(f"Courseware processing failed: {message}")
 
 
 # ---------------------------------------------------------------------------
-# 动作
+# Actions
 # ---------------------------------------------------------------------------
 def _do_start_quiz(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
     service = ReviewService()
     try:
-        with st.status("正在出题…", expanded=False) as status:
+        with st.status("Generating quiz…", expanded=False) as status:
             service.confirm_outline(ctx, review, confirmed=True)
             state = service.generate_exam(ctx, review)
-            status.update(label="试卷已生成", state="complete")
+            status.update(label="Quiz generated", state="complete")
     except Exception as exc:  # noqa: BLE001
-        logger.exception("出题失败")
-        st.error(f"出题失败：{exc}")
+        logger.exception("Quiz generation failed")
+        st.error(f"Failed to generate the quiz: {exc}")
         return
 
     chat_service.try_add_message(
         ctx,
         session_id,
         "assistant",
-        f"试卷已生成，共 {len(state.exam_questions)} 题，请作答。",
+        f"Quiz generated with {len(state.exam_questions)} questions. Please answer them.",
         "quiz",
     )
     st.rerun()
@@ -406,30 +406,30 @@ def _submit_and_grade(
     review_id = review.review_id or ""
     busy_key = f"_grading_{review_id}"
     if st.session_state.get(busy_key):
-        st.warning("正在批改，请稍候，不要重复提交。")
+        st.warning("Grading in progress, please wait and do not submit twice.")
         return
 
     st.session_state[busy_key] = True
     service = ReviewService()
     try:
-        with st.status("正在批改…", expanded=False) as status:
+        with st.status("Grading…", expanded=False) as status:
             state = service.submit_answers(ctx, review, answers)
-            status.write("答案已保存，正在批改")
+            status.write("Answers saved, grading")
             state = service.grade(ctx, state)
-            status.write("正在生成复习建议")
+            status.write("Generating study recommendations")
             state = service.recommend(ctx, state)
-            status.update(label="批改完成", state="complete")
+            status.update(label="Grading complete", state="complete")
     except StageError as exc:
         st.warning(str(exc))
         return
     except Exception as exc:  # noqa: BLE001
-        logger.exception("批改失败")
-        st.error(f"批改失败：{exc}")
+        logger.exception("Grading failed")
+        st.error(f"Grading failed: {exc}")
         return
     finally:
         st.session_state.pop(busy_key, None)
 
-    chat_service.try_add_message(ctx, session_id, "user", "✅ 已提交答案")
+    chat_service.try_add_message(ctx, session_id, "user", "✅ Answers submitted")
     if state.grading_results is not None:
         chat_service.try_add_message(
             ctx, session_id, "assistant", report_to_markdown(state.grading_results), "grading"
@@ -446,35 +446,35 @@ def _do_retake(
 ) -> None:
     service = ReviewService()
     try:
-        with st.status("正在重新出题（会新建一次测验）…", expanded=False) as status:
-            # retake 新建 review 记录，旧试卷/答案/成绩原样保留
+        with st.status("Generating a new quiz (a new quiz record will be created)…", expanded=False) as status:
+            # retake creates a new review record, keeping the old paper/answers/score intact
             state = (
                 service.retake_weak(ctx, review) if weak else service.retake(ctx, review)
             )
-            status.update(label="新试卷已生成（旧测验已归档，可在历史测验里回看）", state="complete")
+            status.update(label="New quiz generated (the old quiz is archived and viewable in quiz history)", state="complete")
     except StageError as exc:
         st.warning(str(exc))
         return
     except Exception as exc:  # noqa: BLE001
-        logger.exception("重新出题失败")
-        st.error(f"重新出题失败：{exc}")
+        logger.exception("Quiz regeneration failed")
+        st.error(f"Failed to generate a new quiz: {exc}")
         return
 
     st.session_state[_VIEW_ATTEMPT_KEY] = state.review_id
-    label = "错题重练" if weak else "新一轮测验"
+    label = "a mistake-practice quiz" if weak else "a new quiz"
     chat_service.try_add_message(
         ctx,
         session_id,
         "assistant",
-        f"已生成{label}（第 {state.attempt_no} 次），共 {len(state.exam_questions)} 题。"
-        "上一份试卷仍然保留，可在「历史测验」中回看。",
+        f"Generated {label} (attempt {state.attempt_no}) with {len(state.exam_questions)} questions. "
+        "The previous paper is still kept and can be reviewed in 'Quiz history'.",
         "quiz",
     )
     st.rerun()
 
 
 # ---------------------------------------------------------------------------
-# 输入
+# Input
 # ---------------------------------------------------------------------------
 def _render_input(
     ctx: OwnerContext,
@@ -482,28 +482,28 @@ def _render_input(
     review: ReviewFlowState | None,
     messages: list[dict],
 ) -> None:
-    prompt = st.chat_input("继续提问，比如「解释第二章」「再举个例子」")
+    prompt = st.chat_input("Ask a follow-up, e.g. 'explain chapter 2' or 'give another example'")
     if not prompt:
         return
 
     chat_service.try_add_message(ctx, session_id, "user", prompt)
     lower = prompt.lower()
 
-    # 明确“再练错题”优先；只命中重练关键词时才普通重练。
-    # （"重新出题" 与 "错题" 可能同时出现，不能因关键词顺序不同而误判）
+    # "Practice mistakes" takes priority over a plain retake; a plain retake only when a retake keyword matches.
+    # ("regenerate" and "mistakes" may appear together; the decision must not depend on keyword order)
     wants_weak = any(k in lower for k in _WEAK_PATTERNS)
     wants_retake = any(k in lower for k in _RETAKE_PATTERNS)
 
     try:
         if review is not None and (wants_retake or wants_weak):
-            # retake 会新建 review 并进入“等待作答”，此时旧 state 已不是最新记录，
-            # 不能继续在它上面推进，必须刷新页面拿到新记录。
+            # retake creates a new review and enters "awaiting answers"; the old state is no longer the latest record,
+            # so it cannot be advanced further — refresh the page to pick up the new record.
             _do_retake(ctx, session_id, review, weak=wants_weak)
             return
         _answer_question(ctx, session_id, review, prompt, messages)
     except Exception as exc:  # noqa: BLE001
-        logger.exception("对话处理失败")
-        st.error(f"处理失败：{exc}")
+        logger.exception("Chat handling failed")
+        st.error(f"Processing failed: {exc}")
 
 
 def _answer_question(
@@ -515,12 +515,12 @@ def _answer_question(
 ) -> None:
     course_text = _course_text(ctx, session_id, review)
     if not course_text:
-        st.info("当前会话还没有课件，先上传一份再提问。")
+        st.info("This session has no courseware yet; upload a file before asking.")
         return
 
     from agents.qa_teacher import QATeacher
 
-    with st.spinner("正在思考…"):
+    with st.spinner("Thinking…"):
         answer = QATeacher().answer(prompt, course_text, history=messages)
 
     chat_service.try_add_message(ctx, session_id, "assistant", answer)
@@ -532,7 +532,7 @@ def _course_text(
     session_id: str,
     review: ReviewFlowState | None,
 ) -> str:
-    """取本轮答疑的上下文：优先本次复习的课件文本，否则用该会话最新课件。"""
+    """Get the context for this round of Q&A: prefer this review's courseware text, otherwise the session's latest courseware."""
     if review is not None and review.extracted_text.strip():
         return review.extracted_text
     try:
@@ -547,13 +547,13 @@ def _course_text(
 
 
 # ---------------------------------------------------------------------------
-# 数据读取（失败时降级，不白屏）
+# Data loading (degrade on failure instead of a blank screen)
 # ---------------------------------------------------------------------------
 def _load_session(ctx: OwnerContext, session_id: str) -> dict | None:
     try:
         return chat_service.get_session(ctx, session_id)
     except Exception as exc:  # noqa: BLE001
-        st.error(f"读取会话失败：{exc}")
+        st.error(f"Failed to load the session: {exc}")
         return None
 
 
@@ -561,27 +561,27 @@ def _load_review(ctx: OwnerContext, session_id: str) -> ReviewFlowState | None:
     try:
         return ReviewService().find_latest_for_session(ctx, session_id)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("恢复复习状态失败：%s", exc)
-        st.warning(f"复习状态读取失败（不影响聊天）：{exc}")
+        logger.warning("Failed to restore review state: %s", exc)
+        st.warning(f"Failed to load the review state (chat still works): {exc}")
         return None
 
 
 def _load_attempt(ctx: OwnerContext, review_id: str) -> ReviewFlowState | None:
-    """只读加载历史测验；失败时给出提示但不影响当前页面。"""
+    """Load a historical quiz read-only; show a notice on failure without affecting the current page."""
     try:
         return ReviewService().load_attempt(ctx, review_id)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("读取历史测验失败：%s", exc)
-        st.warning(f"历史测验读取失败：{exc}")
+        logger.warning("Failed to load the historical quiz: %s", exc)
+        st.warning(f"Failed to load the historical quiz: {exc}")
         return None
 
 
 def _load_attempts(ctx: OwnerContext, session_id: str) -> list[dict]:
-    """历史测验列表；任何异常都降级为空列表，不影响主流程。"""
+    """Quiz history list; any error degrades to an empty list without affecting the main flow."""
     try:
         return ReviewService().list_attempts(ctx, session_id)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("读取历史测验列表失败：%s", exc)
+        logger.warning("Failed to load the quiz history list: %s", exc)
         return []
 
 
@@ -589,16 +589,16 @@ def _load_messages(ctx: OwnerContext, session_id: str) -> list[dict]:
     try:
         return chat_service.list_messages(ctx, session_id, limit=100)
     except Exception as exc:  # noqa: BLE001
-        st.error(f"读取消息失败：{exc}")
+        st.error(f"Failed to load messages: {exc}")
         return []
 
 
 def _render_empty_state() -> None:
-    st.markdown("## 🎓 欢迎使用 AI 复习助教")
+    st.markdown("## 🎓 Welcome to the AI Study Assistant")
     st.markdown(
-        "在左侧点 **「➕ 新建复习会话」** 创建会话，然后上传一份课件。\n\n"
-        "- 支持 PDF / DOCX / PPTX / TXT / MD\n"
-        "- 大纲、试卷、批改结果都会保存到云端，手机和电脑看到的是同一份\n"
+        "Click **'➕ New study session'** on the left to create a session, then upload a courseware file.\n\n"
+        "- Supports PDF / DOCX / PPTX / TXT / MD\n"
+        "- Outlines, quizzes, and grading results are saved to the cloud, so phone and desktop see the same data\n"
     )
 
 

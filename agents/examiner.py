@@ -1,14 +1,15 @@
-"""Agent 2：Examiner（出题考官）。
+"""Agent 2: Examiner.
 
-输入：CourseOutline + ExamSettings
-输出：(ExamPublicData, ExamInternalData)
+Input: CourseOutline + ExamSettings
+Output: (ExamPublicData, ExamInternalData)
 
-安全设计（本阶段重点）：
-  模型一次性返回"题目 + 答案 + 评分规则"，但本地立刻拆成两份模型：
-      public  —— 只保留 ExamQuestionPublic 白名单字段
-      internal —— 只保留答案与评分规则
-  ExamQuestionPublic 设置了 extra="forbid"，模型就算多塞一个
-  standard_answer 字段也会被这里拦下，而不是悄悄带到前端。
+Security design (key point of this phase):
+  The model returns "question + answer + grading rubric" in one response, but it is immediately
+  split locally into two models:
+      public   — keeps only the ExamQuestionPublic whitelist fields
+      internal — keeps only the answer and grading rubric
+  ExamQuestionPublic sets extra="forbid", so even if the model sneaks in a standard_answer
+  field, it is rejected here rather than silently reaching the front end.
 """
 
 from __future__ import annotations
@@ -37,15 +38,15 @@ Runner = Callable[[str, str], str]
 
 ROLE = "Examiner"
 GOAL = (
-    "依据复习大纲命制覆盖面广、难度可控、可自动批改的测验题，"
-    "并为每道题给出明确的标准答案与可执行的评分规则。"
+    "Write exam questions from the study outline that cover it broadly, have controlled difficulty, "
+    "and can be graded automatically, and give each question a clear standard answer and a usable grading rubric."
 )
 BACKSTORY = (
-    "你是资深命题教师，熟悉各类题型的设计规范。"
-    "你出的评分规则必须让另一位老师看了也能给出同样的分数。"
+    "You are a veteran exam-setting teacher familiar with the design rules for every question type. "
+    "Your grading rubrics must let any other teacher arrive at the same score."
 )
 
-#: 公开题目允许出现的字段（白名单，防止答案泄漏）
+#: Fields allowed to appear in public questions (whitelist to prevent answer leakage)
 PUBLIC_FIELDS = (
     "question_id",
     "question_type",
@@ -60,18 +61,18 @@ PUBLIC_FIELDS = (
 
 @dataclass(frozen=True)
 class ExamResult:
-    """出题结果：公开卷 + 内部卷。"""
+    """Exam generation result: public paper + internal paper."""
 
     public: ExamPublicData
     internal: ExamInternalData
 
     def public_payload(self) -> dict[str, Any]:
-        """返回给前端的安全数据（白名单导出）。"""
+        """Safe data returned to the front end (whitelist export)."""
         return self.public.to_public_dict()
 
 
 class Examiner:
-    """出题考官。"""
+    """The exam-setting examiner."""
 
     def __init__(self, runner: Runner | None = None) -> None:
         self._runner = runner
@@ -89,11 +90,11 @@ class Examiner:
         *,
         strict_count: bool = True,
     ) -> ExamResult:
-        """根据大纲生成试卷。"""
+        """Generate an exam from the outline."""
         settings = settings or ExamSettings()
-        # 出题必须要有知识点；只有扁平概念列表不足以支撑命题
+        # Writing questions requires knowledge points; a flat concept list alone is not enough
         if not outline.all_topics():
-            raise AgentOutputError("大纲里没有知识点，无法出题")
+            raise AgentOutputError("The outline has no knowledge points; cannot create an exam")
 
         description, expected = build_exam_prompt(outline, settings)
         raw = self._get_runner()(description, expected)
@@ -102,15 +103,15 @@ class Examiner:
         if isinstance(payload, list):
             payload = {"questions": payload}
         if not isinstance(payload, dict):
-            raise AgentOutputError(f"试卷输出不是对象：{type(payload).__name__}")
+            raise AgentOutputError(f"Exam output is not an object: {type(payload).__name__}")
 
         questions = payload.get("questions") or []
         if not isinstance(questions, list) or not questions:
-            raise AgentOutputError("试卷输出里没有 questions 数组")
+            raise AgentOutputError("Exam output has no questions array")
 
         if strict_count and len(questions) != settings.question_count:
             raise AgentOutputError(
-                f"题目数量不符：要求 {settings.question_count} 道，实际 {len(questions)} 道"
+                f"Wrong number of questions: expected {settings.question_count}, got {len(questions)}"
             )
 
         exam_id = uuid.uuid4().hex[:12]
@@ -119,14 +120,14 @@ class Examiner:
 
         for index, item in enumerate(questions, start=1):
             if not isinstance(item, dict):
-                raise AgentOutputError(f"第 {index} 题不是对象")
+                raise AgentOutputError(f"Question {index} is not an object")
             public_item, internal_item = self._split_question(item, index)
             public_questions.append(public_item)
             internal_questions.append(internal_item)
 
         public = ExamPublicData(
             exam_id=exam_id,
-            title=str(payload.get("exam_title") or "复习测验"),
+            title=str(payload.get("exam_title") or "Review Quiz"),
             difficulty=settings.difficulty,
             questions=public_questions,
         )
@@ -136,7 +137,7 @@ class Examiner:
         internal.assert_consistent(public)
 
         logger.info(
-            "出题完成：exam_id=%s 题数=%d 总分=%s",
+            "Exam generated: exam_id=%s questions=%d total_marks=%s",
             exam_id,
             len(public_questions),
             public.total_marks,
@@ -149,10 +150,10 @@ class Examiner:
         item: dict[str, Any],
         index: int,
     ) -> tuple[ExamQuestionPublic, ExamQuestionInternal]:
-        """把一道题的原始字典拆成公开部分与内部部分。"""
+        """Split a raw question dict into its public and internal parts."""
         question_id = str(item.get("question_id") or f"q{index}").strip() or f"q{index}"
 
-        # 1) 公开部分：只取白名单字段，多一个都不行
+        # 1) Public part: whitelist fields only, not one more
         public_dict = {k: item.get(k) for k in PUBLIC_FIELDS if k in item}
         public_dict["question_id"] = question_id
         public_dict["question_type"] = self._normalize_type(item.get("question_type"))
@@ -162,15 +163,15 @@ class Examiner:
         try:
             public_dict["marks"] = float(marks)
         except (TypeError, ValueError) as exc:
-            raise AgentOutputError(f"第 {index} 题 marks 非法：{marks!r}") from exc
+            raise AgentOutputError(f"Question {index} has invalid marks: {marks!r}") from exc
         if public_dict["marks"] <= 0:
-            raise AgentOutputError(f"第 {index} 题 marks 必须大于 0")
+            raise AgentOutputError(f"Question {index} marks must be greater than 0")
 
-        # 选择题必须有选项
+        # Multiple-choice questions must have options
         options = item.get("options")
         if public_dict["question_type"] == QuestionType.MULTIPLE_CHOICE.value:
             if not isinstance(options, list) or len(options) < 2:
-                raise AgentOutputError(f"第 {index} 题是选择题但没有有效 options")
+                raise AgentOutputError(f"Question {index} is multiple choice but has no valid options")
             public_dict["options"] = [str(o) for o in options]
         else:
             public_dict["options"] = None
@@ -178,15 +179,15 @@ class Examiner:
         try:
             public_question = ExamQuestionPublic.model_validate(public_dict)
         except Exception as exc:  # noqa: BLE001
-            raise AgentOutputError(f"第 {index} 题公开字段校验失败：{exc}") from exc
+            raise AgentOutputError(f"Question {index} failed public field validation: {exc}") from exc
 
-        # 2) 内部部分：答案与评分规则
+        # 2) Internal part: answer and grading rubric
         standard_answer = str(item.get("standard_answer") or "").strip()
         rubric = str(item.get("grading_rubric") or "").strip()
         if not standard_answer:
-            raise AgentOutputError(f"第 {index} 题缺少 standard_answer")
+            raise AgentOutputError(f"Question {index} is missing standard_answer")
         if not rubric:
-            raise AgentOutputError(f"第 {index} 题缺少 grading_rubric（不允许无评分标准）")
+            raise AgentOutputError(f"Question {index} is missing grading_rubric (grading criteria are required)")
 
         internal_question = ExamQuestionInternal(
             question_id=question_id,

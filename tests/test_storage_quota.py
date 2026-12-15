@@ -1,21 +1,21 @@
-"""第四阶段 · 单 Bucket 项目容量（真实 Supabase）。
+"""Phase 4 · Single-bucket project capacity (real Supabase).
 
-运行：python -m tests.test_storage_quota
+Run: python -m tests.test_storage_quota
 
-前置：先在 Supabase SQL Editor 执行 database/migrations/0004_storage_quota.sql
-      未执行时本测试会明确提示并以退出码 2 结束（不判失败）。
+Prerequisite: run database/migrations/0004_storage_quota.sql in the Supabase SQL Editor first
+      If not run, this test prints a clear message and exits with code 2 (not counted as a failure).
 
-覆盖：
-  [1] 空间统计：SQL 函数 / 递归列举 / 配置三处一致
-  [2] 单文件 20~48 MB 上传成功并正确记账
-  [3] 单文件超过 50 MB 被拒绝（无对象、无记录）
-  [4] 项目剩余空间不足被拒绝（无对象、无记录、预留已释放）
-  [5] 恰好占满边界允许
-  [6] 删除后空间立即下降
-  [7] Storage 删除失败时保留元数据
-  [8] 并发预留不会超卖
-  [9] 跨 Owner 隔离
- [10] 上传中途崩溃：预留过期后自动回收
+Coverage:
+  [1] Storage statistics: SQL function / recursive listing / config all agree
+  [2] A single 20-48 MB file uploads successfully and is accounted correctly
+  [3] A single file over 50 MB is rejected (no object, no record)
+  [4] Insufficient project space is rejected (no object, no record, reservation released)
+  [5] The exact-fill boundary is allowed
+  [6] Space decreases immediately after deletion
+  [7] Metadata is kept when Storage deletion fails
+  [8] Concurrent reservations do not oversell
+  [9] Cross-Owner isolation
+ [10] Crash mid-upload: reservations are reclaimed automatically after expiry
 """
 
 from __future__ import annotations
@@ -43,34 +43,34 @@ from storage.file_storage import (  # noqa: E402
 )
 from tests.harness import Harness  # noqa: E402
 
-SESSION_TITLE = "[TEST] 容量管理"
+SESSION_TITLE = "[TEST] Capacity management"
 UPLOADED: list[tuple[str, str]] = []  # (owner_id, storage_path)
 
 
 # ---------------------------------------------------------------------------
 def main() -> int:
-    h = Harness("第四阶段 · 单 Bucket 项目容量")
+    h = Harness("Phase 4 · Single-bucket project capacity")
 
     if not _require_quota_schema(h):
         return 2
 
     settings = get_settings()
     print(
-        f"       桶={settings.bucket} 总容量={settings.storage_total_mb:g}MB "
-        f"单文件上限={settings.max_upload_mb:g}MB"
+        f"       bucket={settings.bucket} total={settings.storage_total_mb:g}MB "
+        f"per-file limit={settings.max_upload_mb:g}MB"
     )
 
-    ctx, owner_id = h.check("创建 Owner A + 设备", _make_ctx) or (None, None)
+    ctx, owner_id = h.check("Create Owner A + device", _make_ctx) or (None, None)
     if ctx is None:
         return h.summary()
-    ctx_b, owner_b = h.check("创建 Owner B + 设备", _make_ctx) or (None, None)
+    ctx_b, owner_b = h.check("Create Owner B + device", _make_ctx) or (None, None)
     if ctx_b is None:
         _cleanup([owner_id])
         return h.summary()
 
     try:
         session = h.check(
-            "创建 Owner A 的会话",
+            "Create Owner A session",
             lambda: __import__("database.chat_repository", fromlist=["x"]).create_session(
                 owner_id, title=SESSION_TITLE
             ),
@@ -80,45 +80,45 @@ def main() -> int:
         session_id = session["id"]
 
         # ==================================================================
-        h.section("[1] 空间统计一致性")
+        h.section("[1] Storage statistics consistency")
         invalidate_usage_cache()
         bucket_usage = h.check(
-            "storage_usage_total() 可用",
+            "storage_usage_total() is available",
             lambda: storage_repository.get_bucket_usage(settings.bucket),
         )
         recursive = h.check(
-            "递归列举统计可用",
+            "Recursive listing statistics are available",
             lambda: get_storage().usage_recursive(),
         )
         if bucket_usage is not None and recursive is not None:
             h.assert_that(
-                "SQL 统计与递归列举字节数一致",
+                "SQL statistics and recursive listing byte counts agree",
                 lambda: _eq(bucket_usage["total_bytes"], recursive["total_bytes"]),
             )
             h.assert_that(
-                "SQL 统计与递归列举对象数一致",
+                "SQL statistics and recursive listing object counts agree",
                 lambda: _eq(bucket_usage["object_count"], recursive["object_count"]),
             )
             print(
-                f"       实测：{bucket_usage['object_count']} 个对象 / "
+                f"       Measured: {bucket_usage['object_count']} objects / "
                 f"{format_bytes(bucket_usage['total_bytes'])}"
             )
 
-        usage = h.check("current_usage() 返回快照", lambda: storage_quota_service.current_usage())
+        usage = h.check("current_usage() returns a snapshot", lambda: storage_quota_service.current_usage())
         if usage is not None:
             h.assert_that(
-                "总容量为 1 GB",
+                "Total capacity is 1 GB",
                 lambda: _eq(usage.total_bytes, 1024 * MB),
             )
             h.assert_that(
-                "已用 = Storage 真实字节",
+                "Used = real Storage bytes",
                 lambda: _eq(usage.used_bytes, bucket_usage["total_bytes"] if bucket_usage else -1),
             )
 
-        summary = h.check("storage_summary() 可渲染", lambda: file_service.storage_summary(ctx))
+        summary = h.check("storage_summary() is renderable", lambda: file_service.storage_summary(ctx))
         if summary is not None:
             h.assert_that(
-                "摘要含全部展示字段",
+                "Summary contains all display fields",
                 lambda: _all_true(
                     key in summary
                     for key in (
@@ -132,54 +132,54 @@ def main() -> int:
                 ),
             )
             h.assert_that(
-                "单文件上限显示为 50 MB",
+                "Per-file limit displays as 50 MB",
                 lambda: _eq(summary["max_upload_label"], "50 MB"),
             )
 
         before = storage_quota_service.current_usage().used_bytes
 
         # ==================================================================
-        h.section("[2] 正常上传并记账")
+        h.section("[2] Normal upload and accounting")
         payload = _md_payload(20 * MB)
         record = h.check(
-            "上传 20 MB 课件",
+            "Upload 20 MB courseware",
             lambda: file_service.upload_courseware(ctx, session_id, "big-20mb.md", payload),
         )
         if record is not None:
             UPLOADED.append((owner_id, record["storage_path"]))
             h.assert_that(
-                "元数据 file_size 等于真实大小",
+                "Metadata file_size equals the real size",
                 lambda: _eq(record["file_size"], len(payload)),
             )
             h.assert_that(
-                "Storage 中对象大小一致",
+                "Object size in Storage matches",
                 lambda: _eq(get_storage().get_object_size(record["storage_path"]), len(payload)),
             )
             invalidate_usage_cache()
             after = storage_quota_service.current_usage()
             h.assert_that(
-                "已用空间增加 = 文件大小",
+                "Used space increases by the file size",
                 lambda: _eq(after.used_bytes - before, len(payload)),
             )
             h.assert_that(
-                "课件数量 +1",
+                "Courseware count +1",
                 lambda: _gt(file_service.count_courseware(ctx), 0),
             )
 
         # ==================================================================
-        h.section("[3] 单文件超过 50 MB 被拒绝")
+        h.section("[3] Single file over 50 MB is rejected")
         too_big = _md_payload(51 * MB)
         h.expect(
-            "51 MB 上传被拒绝",
+            "51 MB upload is rejected",
             lambda: file_service.upload_courseware(ctx, session_id, "too-big.md", too_big),
             Exception,
         )
         h.assert_that(
-            "被拒绝的文件没有写入 Storage",
+            "Rejected file is not written to Storage",
             lambda: _eq(get_storage().get_object_size(f"{owner_id}/{session_id}/too-big.md"), None),
         )
         h.assert_that(
-            "被拒绝的文件没有数据库记录",
+            "Rejected file has no database record",
             lambda: _eq(
                 file_repository.get_file_by_storage_path(
                     f"{owner_id}/{session_id}/too-big.md", owner_id
@@ -189,29 +189,29 @@ def main() -> int:
         )
 
         # ==================================================================
-        h.section("[4] 项目剩余空间不足被拒绝")
+        h.section("[4] Insufficient project space is rejected")
         current = storage_quota_service.current_usage()
-        # 只给「已用 + 1 字节」的额度：任何非空文件都放不下
+        # Give only "used + 1 byte" of quota: no non-empty file fits
         tiny_total = current.used_bytes + 1
         old_total = settings.storage_total_bytes
         _patch_total(tiny_total)
         try:
             invalidate_usage_cache()
             h.expect(
-                "剩余 1 字节时上传 1 MB 被拒绝",
+                "1 MB upload when 1 byte remains is rejected",
                 lambda: file_service.upload_courseware(
                     ctx, session_id, "reject.md", _md_payload(1 * MB)
                 ),
                 StorageQuotaExceededError,
             )
             h.assert_that(
-                "拒绝时没有对象",
+                "No object when rejected",
                 lambda: _eq(
                     get_storage().get_object_size(f"{owner_id}/{session_id}/reject.md"), None
                 ),
             )
             h.assert_that(
-                "拒绝时没有记录",
+                "No record when rejected",
                 lambda: _eq(
                     file_repository.get_file_by_storage_path(
                         f"{owner_id}/{session_id}/reject.md", owner_id
@@ -220,7 +220,7 @@ def main() -> int:
                 ),
             )
             h.assert_that(
-                "拒绝后没有残留的预留",
+                "No leftover reservation after rejection",
                 lambda: _eq(_active_reservations(owner_id), 0),
             )
         finally:
@@ -228,15 +228,15 @@ def main() -> int:
             invalidate_usage_cache()
 
         # ==================================================================
-        h.section("[5] 恰好占满边界")
+        h.section("[5] Exact-fill boundary")
         current = storage_quota_service.current_usage()
         edge_payload = _md_payload(2 * MB)
-        edge_total = current.used_bytes + len(edge_payload)  # 精确到字节
+        edge_total = current.used_bytes + len(edge_payload)  # exact to the byte
         _patch_total(edge_total)
         try:
             invalidate_usage_cache()
             edge_record = h.check(
-                "剩余空间恰好等于文件大小时允许上传",
+                "Upload allowed when remaining space exactly equals file size",
                 lambda: file_service.upload_courseware(
                     ctx, session_id, "edge.md", edge_payload
                 ),
@@ -245,18 +245,18 @@ def main() -> int:
                 UPLOADED.append((owner_id, edge_record["storage_path"]))
                 invalidate_usage_cache()
                 h.assert_that(
-                    "上传后已用 = 总容量",
+                    "Used = total capacity after upload",
                     lambda: _eq(
                         storage_quota_service.current_usage().used_bytes,
                         edge_total,
                     ),
                 )
                 h.assert_that(
-                    "剩余空间为 0",
+                    "Remaining space is 0",
                     lambda: _eq(storage_quota_service.current_usage().available_bytes, 0),
                 )
                 h.expect(
-                    "再传 1 字节也被拒绝",
+                    "1 more byte is also rejected",
                     lambda: file_service.upload_courseware(
                         ctx, session_id, "one-byte.md", b"x"
                     ),
@@ -267,31 +267,31 @@ def main() -> int:
             invalidate_usage_cache()
 
         # ==================================================================
-        h.section("[6] 删除课件后空间立即下降")
+        h.section("[6] Space decreases immediately after deleting courseware")
         if record is not None:
             before_delete = storage_quota_service.current_usage().used_bytes
             size = record["file_size"]
-            h.check("删除 20 MB 课件", lambda: file_service.delete_courseware(ctx, record["id"]))
+            h.check("Delete 20 MB courseware", lambda: file_service.delete_courseware(ctx, record["id"]))
             h.assert_that(
-                "对象已被删除",
+                "Object is deleted",
                 lambda: _eq(get_storage().get_object_size(record["storage_path"]), None),
             )
             h.assert_that(
-                "数据库记录已删除",
+                "Database record is deleted",
                 lambda: _eq(file_repository.get_file_metadata(record["id"], owner_id), None),
             )
             after_delete = storage_quota_service.current_usage(use_cache=False).used_bytes
             h.assert_that(
-                "已用空间下降 = 文件大小",
+                "Used space decreases by the file size",
                 lambda: _eq(before_delete - after_delete, size),
             )
             if (owner_id, record["storage_path"]) in UPLOADED:
                 UPLOADED.remove((owner_id, record["storage_path"]))
 
         # ==================================================================
-        h.section("[7] Storage 删除失败时保留元数据")
+        h.section("[7] Metadata is kept when Storage deletion fails")
         keep = h.check(
-            "上传一份用于测试删除失败的课件",
+            "Upload courseware for testing delete failure",
             lambda: file_service.upload_courseware(
                 ctx, session_id, "keep-me.md", _md_payload(1 * MB)
             ),
@@ -300,7 +300,7 @@ def main() -> int:
             UPLOADED.append((owner_id, keep["storage_path"]))
 
             class _StubbornStorage:
-                """包装真实 Storage，让 delete_file 声称失败且对象仍然存在。"""
+                """Wrap the real Storage so delete_file claims failure while the object still exists."""
 
                 def __init__(self, inner):
                     self._inner = inner
@@ -309,39 +309,39 @@ def main() -> int:
                     return getattr(self._inner, name)
 
                 def delete_file(self, path):
-                    return False  # 模拟删除没有生效
+                    return False  # simulate deletion not taking effect
 
                 def file_exists(self, path):
-                    return True  # 对象仍在
+                    return True  # object still exists
 
             original_get_storage = file_service.get_storage
             file_service.get_storage = lambda: _StubbornStorage(original_get_storage())
             try:
                 h.expect(
-                    "Storage 删除失败时抛 StorageError",
+                    "Storage delete failure raises StorageError",
                     lambda: file_service.delete_courseware(ctx, keep["id"]),
                     StorageError,
                 )
             finally:
                 file_service.get_storage = original_get_storage
             h.assert_that(
-                "失败时元数据仍在",
+                "Metadata still exists on failure",
                 lambda: _truthy(file_repository.get_file_metadata(keep["id"], owner_id)),
             )
             h.assert_that(
-                "失败时对象仍在",
+                "Object still exists on failure",
                 lambda: _truthy(get_storage().get_object_size(keep["storage_path"])),
             )
-            h.check("恢复后删除成功", lambda: file_service.delete_courseware(ctx, keep["id"]))
+            h.check("Delete succeeds after restore", lambda: file_service.delete_courseware(ctx, keep["id"]))
             if (owner_id, keep["storage_path"]) in UPLOADED:
                 UPLOADED.remove((owner_id, keep["storage_path"]))
 
         # ==================================================================
-        h.section("[8] 并发预留不会超卖")
+        h.section("[8] Concurrent reservations do not oversell")
         invalidate_usage_cache()
         current = storage_quota_service.current_usage(use_cache=False)
         old_total = settings.storage_total_bytes
-        # 只留 3 MB 额度，然后并发抢 10 个 1 MB 预留
+        # Leave only 3 MB of quota, then concurrently grab 10 x 1 MB reservations
         race_total = current.used_bytes + 3 * MB
         _patch_total(race_total)
         granted: list[Any] = []
@@ -357,7 +357,7 @@ def main() -> int:
             )
             granted = [r for r in results if r is not None]
             h.assert_that(
-                "并发抢 3 MB 额度只成功 3 个",
+                "Concurrent grab for 3 MB quota succeeds exactly 3 times",
                 lambda: _eq(len(granted), 3),
             )
         finally:
@@ -367,34 +367,34 @@ def main() -> int:
             invalidate_usage_cache()
 
         # ==================================================================
-        h.section("[9] 跨 Owner 隔离")
+        h.section("[9] Cross-Owner isolation")
         a_only = h.check(
-            "Owner A 再传一份课件",
+            "Owner A uploads another courseware file",
             lambda: file_service.upload_courseware(ctx, session_id, "a-only.md", _md_payload(1 * MB)),
         )
         if a_only is not None:
             UPLOADED.append((owner_id, a_only["storage_path"]))
             h.expect(
-                "Owner B 无法删除 Owner A 的课件",
+                "Owner B cannot delete Owner A courseware",
                 lambda: file_service.delete_courseware(ctx_b, a_only["id"]),
                 Exception,
             )
             h.assert_that(
-                "越权删除后对象仍在",
+                "Object still exists after the unauthorized delete",
                 lambda: _eq(get_storage().get_object_size(a_only["storage_path"]), a_only["file_size"]),
             )
         h.assert_that(
-            "Owner B 看不到 Owner A 的课件",
+            "Owner B cannot see Owner A courseware",
             lambda: _eq(file_repository.list_files(owner_b), []),
         )
 
         # ==================================================================
-        h.section("[10] 预留过期自动回收")
+        h.section("[10] Expired reservations are reclaimed automatically")
         invalidate_usage_cache()
         current = storage_quota_service.current_usage(use_cache=False)
         one_mb = 1 * MB
-        # 预算 = 已用 + 1 MB：只够放一个 1 MB 文件。
-        # 若过期预留仍被计入，下面的第二次预留就会失败。
+        # Budget = used + 1 MB: fits only one 1 MB file.
+        # If the expired reservation were still counted, the second reservation below would fail.
         budget_total = current.used_bytes + one_mb
 
         expired = storage_repository.reserve_slot(
@@ -405,9 +405,9 @@ def main() -> int:
             budget_total,
             ttl_seconds=60,
         )
-        h.assert_that("过期前可以预留", lambda: _truthy(expired))
+        h.assert_that("Can reserve before expiry", lambda: _truthy(expired))
         if expired is not None:
-            # 仍有效时再抢同一份额度 → 必须被拒绝
+            # Grab the same quota again while still valid -> must be rejected
             blocked = storage_repository.reserve_slot(
                 owner_id,
                 settings.bucket,
@@ -417,18 +417,18 @@ def main() -> int:
                 ttl_seconds=60,
             )
             h.assert_that(
-                "预留有效期内第二份申请被拒绝（额度真的被占用）",
+                "Second request within the reservation validity is rejected (quota is really held)",
                 lambda: _eq(blocked is None, True),
             )
             h.assert_that(
-                "有效预留计入 storage_reserved_total",
+                "Valid reservation is included in storage_reserved_total",
                 lambda: _eq(storage_repository.sum_active_reservations(), one_mb),
             )
 
-            # 强制过期后应自动回收
+            # After forcing expiry it should be reclaimed automatically
             _force_expire(expired["id"])
             h.assert_that(
-                "过期后 storage_reserved_total 归零",
+                "storage_reserved_total returns to zero after expiry",
                 lambda: _eq(storage_repository.sum_active_reservations(), 0),
             )
 
@@ -441,28 +441,28 @@ def main() -> int:
                 ttl_seconds=60,
             )
             h.assert_that(
-                "过期预留被回收后额度可用",
+                "Quota is available after the expired reservation is reclaimed",
                 lambda: _eq(squeezed is not None, True),
             )
             if squeezed is not None:
                 storage_repository.release_reservation(squeezed["id"])
 
             h.assert_that(
-                "过期预留状态变为 released",
+                "Expired reservation status becomes released",
                 lambda: _eq(_reservation_status(expired["id"]), "released"),
             )
 
     finally:
-        h.section("[清理]")
-        h.check("删除测试对象", lambda: _purge_objects())
-        h.check("清理测试数据", lambda: _cleanup([owner_id, owner_b]))
+        h.section("[Cleanup]")
+        h.check("Delete test objects", lambda: _purge_objects())
+        h.check("Clean up test data", lambda: _cleanup([owner_id, owner_b]))
         invalidate_usage_cache()
 
     return h.summary()
 
 
 # ---------------------------------------------------------------------------
-# 辅助
+# Helpers
 # ---------------------------------------------------------------------------
 def _require_quota_schema(h: Harness) -> bool:
     settings = get_settings()
@@ -472,9 +472,9 @@ def _require_quota_schema(h: Harness) -> bool:
         return True
     except Exception as exc:  # noqa: BLE001
         print("\n" + "!" * 68)
-        print("[缺少数据库迁移] 存储配额函数/表不可用：")
+        print("[Missing database migration] Storage quota functions/tables are unavailable:")
         print(f"  {exc}")
-        print("请到 Supabase → SQL Editor 执行：")
+        print("Please run the following in Supabase -> SQL Editor:")
         print("  database/migrations/0004_storage_quota.sql")
         print("!" * 68)
         return False
@@ -489,7 +489,7 @@ def _make_ctx() -> tuple[OwnerContext, str]:
 
 
 def _md_payload(size_bytes: int) -> bytes:
-    """生成指定大小的合法 .md 内容（首行是文本，保证不是二进制）。"""
+    """Generate valid .md content of the given size (first line is text, ensuring it is not binary)."""
     head = b"# quota test\n"
     if size_bytes <= len(head):
         return head[:size_bytes]
@@ -497,7 +497,7 @@ def _md_payload(size_bytes: int) -> bytes:
 
 
 def _patch_total(total_bytes: int) -> None:
-    """临时把「项目总容量」改小，用来测试剩余空间不足的路径。"""
+    """Temporarily shrink "total project capacity" to test the insufficient-space path."""
     settings = get_settings()
     object.__setattr__(settings, "storage_total_bytes", int(total_bytes))
 
@@ -508,7 +508,7 @@ def _active_reservations(owner_id: str) -> int:
 
 
 def _force_expire(reservation_id: str) -> None:
-    """把预留的 expires_at 推到过去（模拟进程崩溃后超时）。"""
+    """Push the reservation expires_at into the past (simulate timeout after a process crash)."""
     client = get_supabase_client()
     client.table("storage_reservations").update(
         {"expires_at": "2000-01-01T00:00:00+00:00"}
@@ -533,7 +533,7 @@ def _concurrent_reserve(
     size: int,
     total_bytes: int,
 ) -> list[Any]:
-    """用线程并发抢同一份额度，验证不会超卖。"""
+    """Use threads to concurrently grab the same quota, verifying no overselling."""
     import threading
 
     settings = get_settings()
@@ -555,7 +555,7 @@ def _concurrent_reserve(
                 ttl_seconds=120,
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"       [WARN] 并发预留异常：{exc}")
+            print(f"       [WARN] concurrent reservation exception: {exc}")
             results[index] = None
 
     threads = [threading.Thread(target=worker, args=(i,)) for i in range(len(paths))]
@@ -572,7 +572,7 @@ def _purge_objects() -> None:
         try:
             storage.delete_file(path)
         except Exception as exc:  # noqa: BLE001
-            print(f"       [WARN] 清理对象 {path} 失败：{exc}")
+            print(f"       [WARN] failed to clean up object {path}: {exc}")
     UPLOADED.clear()
     invalidate_usage_cache()
 
@@ -585,25 +585,25 @@ def _cleanup(owner_ids: list[str]) -> None:
         try:
             client.table("storage_reservations").delete().eq("owner_id", owner_id).execute()
         except Exception as exc:  # noqa: BLE001
-            print(f"       [WARN] 清理预留失败：{exc}")
+            print(f"       [WARN] failed to clean up reservations: {exc}")
         cleanup_owner(owner_id)
 
 
 def _eq(actual, expected) -> None:
-    assert actual == expected, f"期望 {expected!r}，实际 {actual!r}"
+    assert actual == expected, f"Expected {expected!r}, got {actual!r}"
 
 
 def _gt(actual, expected) -> None:
-    assert actual > expected, f"期望 > {expected}，实际 {actual}"
+    assert actual > expected, f"Expected > {expected}, got {actual}"
 
 
 def _truthy(value) -> None:
-    assert value, f"期望非空，实际 {value!r}"
+    assert value, f"Expected a truthy value, got {value!r}"
 
 
 def _all_true(values) -> None:
     items = list(values)
-    assert all(items), f"存在 False：{items}"
+    assert all(items), f"Contains False: {items}"
 
 
 if __name__ == "__main__":

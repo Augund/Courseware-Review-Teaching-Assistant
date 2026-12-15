@@ -1,7 +1,7 @@
-"""chat_sessions / chat_messages 的数据访问。
+"""Data access for chat_sessions / chat_messages.
 
-所有函数都强制带 owner_id：服务端使用 service_role key 会绕过 RLS，
-所以「只能看到自己的数据」必须由这里的过滤条件保证。
+Every function enforces owner_id: the server uses the service_role key, which bypasses RLS,
+so "you can only see your own data" must be guaranteed by the filter conditions here.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from database.supabase_client import (
 SESSION_TABLE = "chat_sessions"
 MESSAGE_TABLE = "chat_messages"
 
-#: 允许通过 update_session() 修改的字段（禁止改 id / owner_id / created_at）
+#: Fields allowed to be modified via update_session() (id / owner_id / created_at are forbidden)
 SESSION_UPDATABLE = ("title", "current_stage", "status")
 
 SESSION_STAGES = {"idle", "outline", "quiz", "awaiting_answers", "grading", "done"}
@@ -35,23 +35,23 @@ MESSAGE_TYPES = {"text", "outline", "quiz", "grading", "system_event"}
 
 
 # ---------------------------------------------------------------------------
-# 会话
+# Sessions
 # ---------------------------------------------------------------------------
 def create_session(
     owner_id: str,
     title: str | None = None,
     current_stage: str = "idle",
 ) -> dict[str, Any]:
-    """创建复习会话。owner 必须已存在（外键要求）。"""
+    """Create a study session. The owner must already exist (foreign key requirement)."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
-    title = require_text(title or "新的复习会话", "title", max_len=200)
+    title = require_text(title or "New study session", "title", max_len=200)
     if current_stage not in SESSION_STAGES:
-        raise ValidationError(f"current_stage 不合法：{current_stage!r}")
+        raise ValidationError(f"Invalid current_stage: {current_stage!r}")
 
     return insert_row(
         SESSION_TABLE,
         {"owner_id": owner_id, "title": title, "current_stage": current_stage},
-        "创建复习会话",
+        "create study session",
     )
 
 
@@ -63,10 +63,10 @@ def get_sessions(
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
-    """列出某个 owner 的会话，按 updated_at 倒序。"""
+    """List an owner's sessions, newest updated_at first."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     if status is not None and status not in SESSION_STATUSES:
-        raise ValidationError(f"status 不合法：{status!r}")
+        raise ValidationError(f"Invalid status: {status!r}")
 
     match: dict[str, Any] = {"owner_id": owner_id}
     neq: dict[str, Any] = {}
@@ -79,7 +79,7 @@ def get_sessions(
     return fetch_rows(
         SESSION_TABLE,
         match,
-        "查询会话列表",
+        "list sessions",
         neq=neq or None,
         order_by="updated_at",
         descending=True,
@@ -94,14 +94,14 @@ def get_session(
     *,
     include_deleted: bool = False,
 ) -> dict[str, Any] | None:
-    """按 id 取单个会话；属于别的 owner 或已软删除则返回 None。"""
+    """Get a single session by id; returns None if it belongs to another owner or is soft-deleted."""
     session_id = require_uuid(session_id, "session_id")
     owner_id = require_text(owner_id, "owner_id", max_len=128)
 
     row = fetch_one(
         SESSION_TABLE,
         {"id": session_id, "owner_id": owner_id},
-        "查询会话",
+        "query session",
     )
     if row is None:
         return None
@@ -111,53 +111,53 @@ def get_session(
 
 
 def update_session(session_id: str, owner_id: str, **fields: Any) -> dict[str, Any]:
-    """更新会话的可变字段，返回更新后的整行。"""
+    """Update the session's mutable fields and return the updated row."""
     session_id = require_uuid(session_id, "session_id")
     owner_id = require_text(owner_id, "owner_id", max_len=128)
-    payload = whitelist_fields(fields, SESSION_UPDATABLE, "更新会话")
+    payload = whitelist_fields(fields, SESSION_UPDATABLE, "update session")
 
     if "title" in payload:
         payload["title"] = require_text(payload["title"], "title", max_len=200)
     if "status" in payload and payload["status"] not in SESSION_STATUSES:
-        raise ValidationError(f"status 不合法：{payload['status']!r}")
+        raise ValidationError(f"Invalid status: {payload['status']!r}")
     if "current_stage" in payload and payload["current_stage"] not in SESSION_STAGES:
-        raise ValidationError(f"current_stage 不合法：{payload['current_stage']!r}")
+        raise ValidationError(f"Invalid current_stage: {payload['current_stage']!r}")
 
     rows = update_rows(
         SESSION_TABLE,
         payload,
         {"id": session_id, "owner_id": owner_id},
-        "更新会话",
+        "update session",
     )
     if not rows:
-        raise NotFoundError(f"会话不存在或不属于该 owner：{session_id}")
+        raise NotFoundError(f"The session does not exist or does not belong to this owner: {session_id}")
     return rows[0]
 
 
 def delete_session(session_id: str, owner_id: str, *, hard: bool = False) -> bool:
-    """删除会话。
+    """Delete a session.
 
-    默认软删除（status='deleted'），因为聊天记录与复习记录往往是证据，
-    误删后仍可恢复；hard=True 才会物理删除（会级联删除消息与复习记录）。
+    Soft delete (status='deleted') by default, because chat history and review records are often evidence
+    and can be recovered after an accidental delete; only hard=True physically deletes (cascading messages and review records).
     """
     session_id = require_uuid(session_id, "session_id")
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     match = {"id": session_id, "owner_id": owner_id}
 
     if hard:
-        return delete_rows(SESSION_TABLE, match, "物理删除会话") > 0
+        return delete_rows(SESSION_TABLE, match, "hard-delete session") > 0
 
     rows = update_rows(
         SESSION_TABLE,
         {"status": "deleted"},
         match,
-        "软删除会话",
+        "soft-delete session",
     )
     return bool(rows)
 
 
 # ---------------------------------------------------------------------------
-# 消息
+# Messages
 # ---------------------------------------------------------------------------
 def save_message(
     owner_id: str,
@@ -166,21 +166,21 @@ def save_message(
     content: str,
     message_type: str = "text",
 ) -> dict[str, Any]:
-    """保存一条消息。session 必须属于同一 owner（由外键 + 显式校验双重保证）。"""
+    """Save a message. The session must belong to the same owner (double-guaranteed by the foreign key + explicit check)."""
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     session_id = require_uuid(session_id, "session_id")
 
     if role not in MESSAGE_ROLES:
-        raise ValidationError(f"role 不合法：{role!r}，允许：{sorted(MESSAGE_ROLES)}")
+        raise ValidationError(f"Invalid role: {role!r}; allowed: {sorted(MESSAGE_ROLES)}")
     if message_type not in MESSAGE_TYPES:
         raise ValidationError(
-            f"message_type 不合法：{message_type!r}，允许：{sorted(MESSAGE_TYPES)}"
+            f"Invalid message_type: {message_type!r}; allowed: {sorted(MESSAGE_TYPES)}"
         )
     content = require_text(content, "content", max_len=2_000_000)
 
-    # 先确认会话归属，避免把消息写进别人的会话
+    # Confirm the session ownership first, so a message is not written into someone else's session
     if get_session(session_id, owner_id, include_deleted=True) is None:
-        raise NotFoundError(f"会话不存在或不属于该 owner：{session_id}")
+        raise NotFoundError(f"The session does not exist or does not belong to this owner: {session_id}")
 
     return insert_row(
         MESSAGE_TABLE,
@@ -191,7 +191,7 @@ def save_message(
             "content": content,
             "message_type": message_type,
         },
-        "保存消息",
+        "save message",
     )
 
 
@@ -202,14 +202,14 @@ def get_messages(
     limit: int | None = None,
     ascending: bool = True,
 ) -> list[dict[str, Any]]:
-    """按时间顺序取会话消息。多设备渲染时顺序一致。"""
+    """Get session messages in chronological order. Order is consistent across devices."""
     session_id = require_uuid(session_id, "session_id")
     owner_id = require_text(owner_id, "owner_id", max_len=128)
 
     rows = fetch_rows(
         MESSAGE_TABLE,
         {"session_id": session_id, "owner_id": owner_id},
-        "查询消息",
+        "query messages",
         order_by="created_at",
         descending=not ascending,
         limit=limit,
@@ -218,13 +218,13 @@ def get_messages(
 
 
 def delete_messages(session_id: str, owner_id: str) -> int:
-    """删除某个会话下的全部消息（仅在物理清理时使用）。"""
+    """Delete all messages in a session (only used for hard cleanup)."""
     session_id = require_uuid(session_id, "session_id")
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     return delete_rows(
         MESSAGE_TABLE,
         {"session_id": session_id, "owner_id": owner_id},
-        "删除会话消息",
+        "delete session messages",
     )
 
 

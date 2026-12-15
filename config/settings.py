@@ -1,11 +1,11 @@
-"""统一配置读取。
+"""Unified configuration reader.
 
-优先级：Streamlit secrets  >  环境变量  >  项目根目录 .env
+Priority: Streamlit secrets  >  environment variables  >  project-root .env
 
-安全约定：
-  * 任何密钥都只在运行期读取，禁止写死在代码里。
-  * 本模块只提供「服务端」密钥，永远不要在浏览器端渲染或返回。
-  * 日志里只打印密钥的指纹（前缀 + 角色），不打印完整值。
+Security conventions:
+  * Any secret is read only at runtime and must never be hard-coded in source.
+  * This module exposes "server-side" secrets only; never render or return them in the browser.
+  * Logs print only a fingerprint of a secret (prefix + role), never the full value.
 """
 
 from __future__ import annotations
@@ -22,16 +22,16 @@ from typing import Any, Mapping
 logger = logging.getLogger(__name__)
 
 DEFAULT_BUCKET = "study-materials"
-#: 单文件上传上限。需求定为 50 MB；Supabase 桶的 file_size_limit 也是 50 MB。
+#: Per-file upload limit. The requirement sets 50 MB; the Supabase bucket's file_size_limit is also 50 MB.
 DEFAULT_MAX_UPLOAD_MB = 50
-#: 项目课件总容量（应用级限制，不是 Supabase 官方配额）
+#: Total courseware capacity for the project (application-level limit, not a Supabase official quota)
 DEFAULT_STORAGE_TOTAL_MB = 1024
-#: 上传前的容量预留有效期（秒），进程崩溃后自动回收
+#: Lifetime of a capacity reservation before upload (seconds); reclaimed automatically after a process crash
 DEFAULT_RESERVATION_TTL_SECONDS = 900
-#: 已用空间缓存秒数（避免每次 rerun 都查库）
+#: Seconds to cache used storage (avoids hitting the database on every rerun)
 DEFAULT_USAGE_CACHE_SECONDS = 60
 
-#: 允许上传的扩展名 -> 规范 MIME
+#: Allowed upload extensions -> canonical MIME
 ALLOWED_EXTENSIONS: dict[str, str] = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -42,12 +42,12 @@ ALLOWED_EXTENSIONS: dict[str, str] = {
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
-#: 模板占位符标记，命中即视为「尚未填写真实配置」
+#: Template placeholder markers; a match means "the real configuration has not been filled in yet"
 _PLACEHOLDER_MARKERS = ("YOUR", "PASTE", "CHANGE_ME", "TODO")
 
 
 def looks_like_placeholder(value: str) -> bool:
-    """判断配置值是否仍是示例里的占位符（如 YOUR_SERVER_SIDE_SECRET_KEY）。"""
+    """Return whether a configuration value is still a template placeholder (e.g. YOUR_SERVER_SIDE_SECRET_KEY)."""
     text = (value or "").strip()
     if not text:
         return True
@@ -56,12 +56,12 @@ def looks_like_placeholder(value: str) -> bool:
 
 
 class ConfigurationError(RuntimeError):
-    """配置缺失或不合法。"""
+    """Configuration is missing or invalid."""
 
 
 @dataclass(frozen=True)
 class Settings:
-    """运行期不可变配置。"""
+    """Immutable runtime configuration."""
 
     supabase_url: str
     supabase_key: str
@@ -71,18 +71,18 @@ class Settings:
         default_factory=lambda: dict(ALLOWED_EXTENSIONS)
     )
 
-    # --- 第二阶段：设备身份 ---
+    # --- Phase 2: device identity ---
     auth_cookie_name: str = "cr_agent_dt"
     auth_token_ttl_days: int = 30
     auth_persistence_mode: str = "cookie"  # cookie | query | both
     auth_bootstrap_key: str = ""
 
-    # --- 第四阶段：存储容量（应用级限制）---
-    #: 项目课件总容量上限（字节）。默认 1 GB。
+    # --- Phase 4: storage capacity (application-level limit) ---
+    #: Total courseware capacity limit (bytes). Defaults to 1 GB.
     storage_total_bytes: int = DEFAULT_STORAGE_TOTAL_MB * 1024 * 1024
-    #: 上传预留有效期（秒）
+    #: Lifetime of an upload reservation (seconds)
     storage_reservation_ttl_seconds: int = DEFAULT_RESERVATION_TTL_SECONDS
-    #: 已用空间缓存秒数；0 表示不缓存
+    #: Seconds to cache used storage; 0 disables caching
     storage_usage_cache_seconds: int = DEFAULT_USAGE_CACHE_SECONDS
 
     @property
@@ -93,64 +93,64 @@ class Settings:
     def max_upload_mb(self) -> float:
         return round(self.max_upload_bytes / (1024 * 1024), 2)
 
-    # --- 第五阶段：扫码绑定设备 ---
-    #: 二维码里使用的对外地址；为空时从当前请求的 URL 推导
+    # --- Phase 5: QR-code device binding ---
+    #: Public base URL used in the QR code; derived from the current request URL when empty
     app_base_url: str = ""
-    #: 扫码票据有效期（秒），默认 5 分钟
+    #: Lifetime of a scan ticket (seconds); defaults to 5 minutes
     bind_ticket_ttl_seconds: int = 300
-    #: 同一 Owner 同时最多几个未完成的扫码票据
+    #: Maximum number of unfinished scan tickets per Owner at the same time
     bind_ticket_active_limit: int = 3
 
     @property
     def key_role(self) -> str:
-        """判断密钥角色：service_role / anon / unknown。"""
+        """Determine the key role: service_role / anon / unknown."""
         return detect_key_role(self.supabase_key)
 
     @property
     def is_server_key(self) -> bool:
-        """是否为服务端密钥。anon key 无法写库（RLS + 已 revoke 权限）。"""
+        """Whether this is a server-side key. anon keys cannot write (RLS + revoked privileges)."""
         return self.key_role == "service_role"
 
     def assert_ready(self) -> None:
-        """在真正发起网络请求前做一次显式校验。"""
+        """Perform an explicit check before any network request is made."""
         if not self.supabase_url or not self.supabase_key:
             raise ConfigurationError(
-                "缺少 Supabase 配置。请设置 SUPABASE_URL 与 SUPABASE_KEY：\n"
-                "  云端：App → Settings → Secrets\n"
-                "  本地：复制 .streamlit/secrets.toml.example 为 "
-                ".streamlit/secrets.toml，或设置同名环境变量"
+                "Missing Supabase configuration. Please set SUPABASE_URL and SUPABASE_KEY:\n"
+                "  Cloud: App → Settings → Secrets\n"
+                "  Local: copy .streamlit/secrets.toml.example to "
+                ".streamlit/secrets.toml, or set environment variables with the same names"
             )
         if looks_like_placeholder(self.supabase_url) or looks_like_placeholder(self.supabase_key):
             raise ConfigurationError(
-                "Supabase 配置仍是模板占位符（含 YOUR / PASTE / CHANGE_ME 等标记）。\n"
-                "请打开 .streamlit/secrets.toml，把 SUPABASE_URL 与 SUPABASE_KEY "
-                "替换为 Dashboard → Project Settings → API 里的真实值。"
+                "Supabase configuration still contains template placeholders (markers such as YOUR / PASTE / CHANGE_ME).\n"
+                "Open .streamlit/secrets.toml and replace SUPABASE_URL and SUPABASE_KEY "
+                "with the real values from Dashboard → Project Settings → API."
             )
         if not self.supabase_url.startswith("https://"):
             raise ConfigurationError(
-                f"SUPABASE_URL 格式可疑（应以 https:// 开头）：{self.supabase_url!r}"
+                f"SUPABASE_URL looks suspicious (should start with https://): {self.supabase_url!r}"
             )
         if self.key_role == "anon":
             logger.warning(
-                "检测到 SUPABASE_KEY 是 anon/publishable key。"
-                "本应用的所有表已开启 RLS 并回收 anon 权限，使用 anon key 将无法读写。"
-                "请在服务端使用 service_role / sb_secret_ key。"
+                "SUPABASE_KEY is an anon/publishable key. "
+                "All tables in this app have RLS enabled and anon privileges revoked, so an anon key cannot read or write. "
+                "Please use a service_role / sb_secret_ key on the server side."
             )
 
 
 # ---------------------------------------------------------------------------
-# 配置来源
+# Configuration sources
 # ---------------------------------------------------------------------------
 def _streamlit_secrets() -> dict[str, Any]:
-    """读取 st.secrets；不在 Streamlit 运行期或无 secrets 文件时返回空 dict。
+    """Read st.secrets; return an empty dict outside Streamlit or without a secrets file.
 
-    注意：Streamlit 把「文件不存在」和「TOML 语法错误」都包装成
-    StreamlitSecretNotFoundError。这里只在真正解析失败时记录警告，
-    避免「配置写错」被误判为「配置缺失」。
+    Note: Streamlit wraps both "file missing" and "TOML syntax error" in
+    StreamlitSecretNotFoundError. A warning is logged only on a real parse failure,
+    so a misconfigured file is not mistaken for a missing one.
     """
     try:
-        import streamlit as st  # 延迟导入，避免命令行测试时强依赖
-    except Exception:  # pragma: no cover - streamlit 一定在依赖里
+        import streamlit as st  # Deferred import so command-line tests do not depend on it
+    except Exception:  # pragma: no cover - streamlit is always in requirements
         return {}
     try:
         secrets = st.secrets
@@ -159,16 +159,16 @@ def _streamlit_secrets() -> dict[str, Any]:
         message = str(exc)
         if "Cannot overwrite" in message or "parsing secrets file" in message.lower():
             logger.error(
-                "secrets.toml 解析失败（不是文件缺失）：%s\n"
-                "常见原因：同一个键写了两次（如模板占位符没删掉又追加了真值）、"
-                "值没有用双引号包住、或含未转义的特殊字符。",
+                "Failed to parse secrets.toml (the file is not missing): %s\n"
+                "Common causes: the same key is written twice (e.g. a template placeholder was not removed before adding the real value), "
+                "a value is not wrapped in double quotes, or contains unescaped special characters.",
                 message,
             )
         return {}
 
 
 def _dotenv_values(project_root: Path | None = None) -> dict[str, str]:
-    """可选地读取 .env（python-dotenv 未安装时静默跳过）。"""
+    """Optionally read .env (silently skipped when python-dotenv is not installed)."""
     try:
         from dotenv import dotenv_values
     except ImportError:
@@ -201,13 +201,13 @@ def _first(*candidates: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 密钥角色识别（用于安全提示，不做鉴权）
+# Key role detection (for security hints only, not used for authorization)
 # ---------------------------------------------------------------------------
 def detect_key_role(key: str) -> str:
-    """识别 Supabase 密钥角色。
+    """Detect the Supabase key role.
 
-    新版密钥：sb_secret_*（服务端）、sb_publishable_*（客户端）
-    旧版密钥：JWT，payload.role 为 service_role 或 anon
+    New-style keys: sb_secret_* (server), sb_publishable_* (client)
+    Legacy keys: JWT whose payload.role is service_role or anon
     """
     key = (key or "").strip()
     if not key:
@@ -234,7 +234,7 @@ def detect_key_role(key: str) -> str:
 
 
 def mask_secret(value: str) -> str:
-    """日志安全的密钥指纹。"""
+    """A log-safe secret fingerprint."""
     if not value:
         return "<empty>"
     if len(value) <= 8:
@@ -243,11 +243,11 @@ def mask_secret(value: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 对外入口
+# Public entry points
 # ---------------------------------------------------------------------------
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """读取并缓存配置。修改 secrets 后需调用 clear_settings_cache()。"""
+    """Read and cache configuration. Call clear_settings_cache() after changing secrets."""
     secrets = _streamlit_secrets()
     dotenv = _dotenv_values()
 
@@ -276,10 +276,10 @@ def get_settings() -> Settings:
         max_mb = float(raw_mb) if raw_mb else DEFAULT_MAX_UPLOAD_MB
     except ValueError:
         max_mb = DEFAULT_MAX_UPLOAD_MB
-    # 50 MB 是需求给定的硬上限，也等于 Supabase 桶的 file_size_limit
+    # 50 MB is the hard limit set by the requirements and also equals the Supabase bucket's file_size_limit
     max_mb = max(1.0, min(max_mb, DEFAULT_MAX_UPLOAD_MB))
 
-    # --- 第四阶段：项目总容量（应用级限制）---
+    # --- Phase 4: total project capacity (application-level limit) ---
     raw_total = _first(
         os.environ.get("STORAGE_TOTAL_MB"),
         secrets.get("STORAGE_TOTAL_MB"),
@@ -289,7 +289,7 @@ def get_settings() -> Settings:
         total_mb = float(raw_total) if raw_total else DEFAULT_STORAGE_TOTAL_MB
     except ValueError:
         total_mb = DEFAULT_STORAGE_TOTAL_MB
-    total_mb = max(1.0, min(total_mb, 1024.0 * 1024))  # 上限 1 TB，防误配
+    total_mb = max(1.0, min(total_mb, 1024.0 * 1024))  # Cap at 1 TB to guard against misconfiguration
 
     raw_reservation = _first(
         os.environ.get("STORAGE_RESERVATION_TTL_SECONDS"),
@@ -313,7 +313,7 @@ def get_settings() -> Settings:
         usage_cache = DEFAULT_USAGE_CACHE_SECONDS
     usage_cache = max(0, min(usage_cache, 600))
 
-    # --- 第二阶段：设备身份配置（全部有默认值，不填也能跑）---
+    # --- Phase 2: device identity configuration (all have defaults, works without setting them) ---
     auth_cookie_name = (
         _first(
             os.environ.get("AUTH_COOKIE_NAME"),
@@ -343,7 +343,7 @@ def get_settings() -> Settings:
         or "cookie"
     ).lower()
     if mode not in {"cookie", "query", "both"}:
-        logger.warning("AUTH_PERSISTENCE_MODE=%r 不合法，回退为 cookie", mode)
+        logger.warning("AUTH_PERSISTENCE_MODE=%r is invalid, falling back to cookie", mode)
         mode = "cookie"
 
     bootstrap_key = _first(
@@ -352,7 +352,7 @@ def get_settings() -> Settings:
         dotenv.get("AUTH_BOOTSTRAP_KEY"),
     )
 
-    # --- 第五阶段：扫码绑定 ---
+    # --- Phase 5: QR-code binding ---
     app_base_url = _first(
         os.environ.get("APP_BASE_URL"),
         secrets.get("APP_BASE_URL"),
@@ -398,7 +398,7 @@ def get_settings() -> Settings:
         bind_ticket_active_limit=bind_limit,
     )
     logger.info(
-        "配置已加载：url=%s key=%s role=%s bucket=%s max_upload=%dMB "
+        "Configuration loaded: url=%s key=%s role=%s bucket=%s max_upload=%dMB "
         "auth_cookie=%s ttl=%dd mode=%s bootstrap_key=%s "
         "storage_total=%sMB reservation_ttl=%ds usage_cache=%ds",
         settings.supabase_url or "<empty>",
@@ -409,7 +409,7 @@ def get_settings() -> Settings:
         settings.auth_cookie_name,
         settings.auth_token_ttl_days,
         settings.auth_persistence_mode,
-        "已设置" if settings.auth_bootstrap_key else "未设置",
+        "set" if settings.auth_bootstrap_key else "not set",
         int(total_mb),
         reservation_ttl,
         usage_cache,
@@ -418,15 +418,15 @@ def get_settings() -> Settings:
 
 
 def clear_settings_cache() -> None:
-    """清空配置缓存（测试或 Secrets 变更后调用）。"""
+    """Clear the configuration cache (call after tests or Secrets changes)."""
     get_settings.cache_clear()
 
 
 def read_secret(name: str, default: str = "") -> str:
-    """读取单个配置项：环境变量 > Streamlit secrets > .env。
+    """Read a single configuration value: env var > Streamlit secrets > .env.
 
-    Agents 需要读取 LLM 相关配置，而它们未必在 Settings 里被显式建模，
-    因此提供一个通用的读取入口，避免各处重复实现优先级。
+    Agents need to read LLM-related configuration that may not be explicitly modeled
+    in Settings, so a generic reader is provided to avoid repeating priority logic.
     """
     value = os.environ.get(name)
     if value:

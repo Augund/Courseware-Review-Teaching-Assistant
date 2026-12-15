@@ -1,9 +1,9 @@
-"""大纲展示：按章节排版 + 两个交互按钮。
+"""Outline display: laid out by chapter, with two interactive buttons.
 
-返回值约定：
-  "start_quiz" —— 用户点了「开始测验」
-  "ask"        —— 用户想先问几句
-  None         —— 没有操作
+Return value contract:
+  "start_quiz" — the user clicked "Start quiz"
+  "ask"        — the user wants to ask a few questions first
+  None         — no action
 """
 
 from __future__ import annotations
@@ -20,11 +20,11 @@ def render_outline(
     review_id: str,
     show_heading: bool = True,
 ) -> str | None:
-    """渲染大纲并返回用户选择。"""
+    """Render the outline and return the user's choice."""
     if show_heading:
-        st.subheader("📘 复习大纲")
+        st.subheader("📘 Study outline")
         st.caption(
-            f"共 {len(outline.chapters)} 章、{len(outline.all_topics())} 个知识点"
+            f"{len(outline.chapters)} chapters, {len(outline.all_topics())} knowledge points"
         )
 
     with st.container(border=True):
@@ -33,14 +33,14 @@ def render_outline(
     col1, col2 = st.columns([1, 1])
     with col1:
         start = st.button(
-            "▶️ 开始测验",
+            "▶️ Start quiz",
             key=f"start_quiz_{review_id}",
             type="primary",
             use_container_width=True,
         )
     with col2:
         ask = st.button(
-            "💬 先问几个问题",
+            "💬 Ask a few questions first",
             key=f"ask_outline_{review_id}",
             use_container_width=True,
         )

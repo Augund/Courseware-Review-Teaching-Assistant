@@ -1,6 +1,6 @@
-"""tests 包：第一阶段验收测试。
+"""tests package: Phase 1 acceptance tests.
 
-运行方式（项目根目录）：
+How to run (from the project root):
     python -m tests.test_database
     python -m tests.test_storage
 """
@@ -8,5 +8,5 @@
 import sys
 from pathlib import Path
 
-# 允许 `python tests/test_database.py` 直接运行
+# Allow `python tests/test_database.py` to be run directly
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

@@ -1,127 +1,127 @@
-# 个人 AI 复习 Agent
+# Personal AI Study Review Agent
 
-一个部署在 **Streamlit Community Cloud** 上的个人复习助手：上传课件 → AI 整理大纲 → 自动出题 → 作答 → 批改给分 → 薄弱点与复习建议。所有数据存在 **Supabase**（PostgreSQL + 私有 Storage），手机和电脑访问同一个网址、同一个 Owner，共享聊天记录、课件与测验结果。
-
----
-
-## 1. 能力概览
-
-- **课件上传**：PDF / DOCX / PPTX / TXT / MD，存 Supabase 私有桶，不落 Streamlit 本地磁盘
-- **项目容量管理**：单桶 `study-materials`，总容量 1 GB、单文件 50 MB；上传前检查、并发预留、删除即时回收，侧边栏显示已用 / 剩余
-- **多设备统一身份**：Owner ID + Owner Key + 独立设备 Token（Cookie 持久化，可随时撤销）
-- **扫码绑定新设备**：电脑生成一次性二维码，手机扫码提交申请，**电脑批准**后手机获得独立 Device Token
-- **三个 CrewAI Agent**：Outline Teacher（大纲）、Examiner（出题）、Grading Teacher（批改）
-- **CrewAI Flow**：6 阶段状态机，状态落 Supabase，刷新/重启不丢进度
-- **公开卷 / 内部卷分离**：标准答案与评分规则永不进入前端数据结构
-- **百分制**：实际得分 / 原始总分 × 100，分数由代码重算，不采信模型
-- **原题可回看**：试卷生成即落库为不可变快照；提交、批改、刷新、重开历史会话后都能看到原题干、选项、你的答案与每题得分
-- **重练不覆盖**：重新出题/错题重练会**新建一条测验记录**，旧试卷与成绩保留，可在「测验记录」里回看
-- **错题重练**：按薄弱知识点生成只含该知识点的子大纲再出题
+A personal study assistant deployed on **Streamlit Community Cloud**: upload courseware → AI organizes an outline → auto-generates quiz questions → you answer → grading and scores → weak points and study recommendations. All data lives in **Supabase** (PostgreSQL + private Storage); phone and desktop use the same URL and the same Owner, sharing chat history, courseware, and quiz results.
 
 ---
 
-## 2. 架构
+## 1. Capability overview
+
+- **Courseware upload**: PDF / DOCX / PPTX / TXT / MD, stored in a private Supabase bucket, never on the local Streamlit disk
+- **Project capacity management**: a single bucket `study-materials`, total capacity 1 GB, per-file limit 50 MB; checked before upload, concurrently reserved, reclaimed immediately on delete; the sidebar shows used / remaining
+- **Unified identity across devices**: Owner ID + Owner Key + independent Device Token (persisted in a Cookie, revocable at any time)
+- **Scan-to-bind a new device**: the desktop generates a one-time QR code, the phone scans and submits a request, and after **desktop approval** the phone gets its own Device Token
+- **Three CrewAI Agents**: Outline Teacher (outline), Examiner (questions), Grading Teacher (grading)
+- **CrewAI Flow**: a 6-stage state machine whose state is persisted to Supabase, so progress survives refresh/restart
+- **Public / internal exam separation**: standard answers and grading rubrics never enter front-end data structures
+- **100-point scale**: awarded marks / raw total × 100; scores are recomputed by code and the model's total is never trusted
+- **Original questions remain viewable**: the exam is persisted as an immutable snapshot on generation; after submitting, grading, refreshing, or reopening a past session you can still see each question's text, options, your answer, and its marks
+- **Retakes do not overwrite**: generating a new quiz / mistake practice creates a **new quiz record**; the old paper and score are kept and can be reviewed in "Quiz history"
+- **Mistake practice**: builds a sub-outline containing only the weak knowledge points, then generates questions from it
+
+---
+
+## 2. Architecture
 
 ```
 Streamlit (app.py)
    │
-   ├─ ui/           渲染层：聊天、答题、报告、侧边栏、设备管理、绑定页
-   ├─ services/     业务层：流程编排、评分规则、建议、上传、答疑
-   │     └── flows/  CrewAI Flow（ReviewFlow + SupabaseFlowPersistence）
-   ├─ agents/       三个 CrewAI Agent + 答疑 Agent（延迟导入 crewai）
-   ├─ models/       Pydantic 模型（大纲/试卷/批改/流程状态）
-   ├─ auth/         Owner / Device Token / 资源归属校验
-   ├─ database/     Repository（唯一碰表的地方）+ SQL 迁移
-   └─ storage/      Supabase Storage 私有桶封装
+   ├─ ui/           rendering layer: chat, quiz, report, sidebar, device management, binding page
+   ├─ services/     business layer: flow orchestration, grading rules, recommendations, upload, Q&A
+   │     └── flows/  CrewAI Flow (ReviewFlow + SupabaseFlowPersistence)
+   ├─ agents/       three CrewAI Agents + tutor Agent (lazy import of crewai)
+   ├─ models/       Pydantic models (outline/quiz/grading/flow state)
+   ├─ auth/         Owner / Device Token / resource ownership checks
+   ├─ database/     Repository (the only place touching tables) + SQL migrations
+   └─ storage/      Supabase Storage private bucket wrapper
 ```
 
-**分层约束（很重要）**
+**Layering constraints (important)**
 
-| 层 | 允许 | 禁止 |
+| Layer | Allowed | Forbidden |
 |---|---|---|
-| `ui/` | 调用 services、读写 `st.session_state` | 拼 SQL、判定资源归属 |
-| `services/` | 调 repository、Agent、Storage | 直接读 `st.session_state` |
-| `agents/` | 纯文本 → Pydantic 对象 | 访问数据库 |
-| `database/` | 表与 SQL | 业务规则 |
+| `ui/` | call services, read/write `st.session_state` | build SQL, decide resource ownership |
+| `services/` | call repositories, Agents, Storage | read `st.session_state` directly |
+| `agents/` | plain text → Pydantic objects | access the database |
+| `database/` | tables and SQL | business rules |
 
 ---
 
-## 3. 目录结构
+## 3. Directory structure
 
 ```
 .
-├── app.py                      # Streamlit 入口（身份门禁 → 聊天页）
+├── app.py                      # Streamlit entry point (identity gate → chat page)
 ├── requirements.txt
 ├── .streamlit/
-│   ├── config.toml             # 主题 / 上传大小（可提交）
-│   └── secrets.toml.example    # 配置模板（真实文件被 gitignore）
+│   ├── config.toml             # theme / upload size (committable)
+│   └── secrets.toml.example    # config template (the real file is gitignored)
 ├── ui/
-│   ├── chat.py                 # 主聊天页 + 阶段面板
-│   ├── sidebar.py              # 会话/课件/设备/状态
-│   ├── outline_view.py         # 大纲展示 + 开始测验
-│   ├── quiz_view.py            # 答题表单
-│   ├── report_view.py          # 成绩报告（含原题回顾）
-│   ├── components.py           # 纯格式化函数 + 只读原题/成绩渲染（可离线测试）
-│   ├── device_binding.py       # 绑定/初始化页 + 扫码入口（第二阶段）
-│   ├── device_qr_binding.py    # 手机端扫码绑定页（第五阶段）
-│   ├── device_management.py    # 设备管理 + 扫码绑定新设备（第二/五阶段）
-│   └── auth_app.py             # 第二阶段验收入口（非主入口）
+│   ├── chat.py                 # main chat page + stage panel
+│   ├── sidebar.py              # sessions/courseware/device/status
+│   ├── outline_view.py         # outline display + start quiz
+│   ├── quiz_view.py            # quiz answer form
+│   ├── report_view.py          # score report (with original question review)
+│   ├── components.py           # pure formatting functions + read-only question/score rendering (testable offline)
+│   ├── device_binding.py       # binding/initialization page + scan entry (Phase 2)
+│   ├── device_qr_binding.py    # phone-side scan binding page (Phase 5)
+│   ├── device_management.py    # device management + bind new device by QR code (Phases 2/5)
+│   └── auth_app.py             # Phase 2 acceptance entry (not the main entry)
 ├── services/
-│   ├── review_service.py       # 流程编排（Stage 0-6）
-│   ├── grading_rules.py        # 客观题确定性评分
-│   ├── recommendations.py      # 复习建议
-│   ├── text_extraction.py      # PDF/DOCX/PPTX/文本抽取
-│   ├── chat_service.py         # 会话与消息（带归属校验）
-│   ├── file_service.py         # 课件上传/删除/重解析（预留式上传）
-│   ├── storage_quota_service.py # 1 GB 项目容量：判定、预留、统计、格式化
-│   ├── device_binding_service.py # 扫码绑定：票据、批准、领取设备
-│   └── qr_service.py           # 二维码 PNG（未装 qrcode 时降级为链接）
+│   ├── review_service.py       # flow orchestration (Stages 0-6)
+│   ├── grading_rules.py        # deterministic grading of objective questions
+│   ├── recommendations.py      # study recommendations
+│   ├── text_extraction.py      # PDF/DOCX/PPTX/text extraction
+│   ├── chat_service.py         # sessions and messages (with ownership checks)
+│   ├── file_service.py         # courseware upload/delete/re-extract (reservation-based upload)
+│   ├── storage_quota_service.py # 1 GB project capacity: decision, reservation, statistics, formatting
+│   ├── device_binding_service.py # QR binding: tickets, approval, claiming a device
+│   └── qr_service.py           # QR PNG (falls back to a link when qrcode is not installed)
 ├── flows/
-│   ├── review_flow.py          # CrewAI Flow 状态机
-│   └── supabase_persistence.py # Flow 状态落 Supabase
+│   ├── review_flow.py          # CrewAI Flow state machine
+│   └── supabase_persistence.py # Flow state persisted to Supabase
 ├── agents/
-│   ├── crewai_runtime.py       # 环境适配 + LLM + JSON 解析
+│   ├── crewai_runtime.py       # environment adaptation + LLM + JSON parsing
 │   ├── outline_teacher.py
 │   ├── examiner.py
 │   ├── grading_teacher.py
-│   └── qa_teacher.py           # 课件答疑
-├── tasks/                      # 三个 Agent + 答疑的提示词构造
-├── models/                     # Pydantic 输出模型
-├── auth/                       # 身份与权限
+│   └── qa_teacher.py           # courseware Q&A
+├── tasks/                      # prompt construction for the three Agents + Q&A
+├── models/                     # Pydantic output models
+├── auth/                       # identity and permissions
 ├── database/
-│   ├── schema.sql              # 第一阶段：6 张表 + 桶
+│   ├── schema.sql              # Phase 1: 6 tables + bucket
 │   ├── migrations/
 │   │   ├── 0002_device_auth.sql
 │   │   ├── 0003_review_flow.sql
-│   │   ├── 0004_storage_quota.sql   # 容量预留表 + 用量/预留 RPC
-│   │   └── 0005_device_qr_binding.sql # 扫码绑定票据表 + 原子领取 RPC
+│   │   ├── 0004_storage_quota.sql   # capacity reservation table + usage/reservation RPCs
+│   │   └── 0005_device_qr_binding.sql # scan binding ticket table + atomic claim RPC
 │   └── *_repository.py
 ├── storage/file_storage.py
-├── tests/                      # 全部验收测试
-└── legacy/simple_chat.py       # 第一阶段原型归档（不被引用）
+├── tests/                      # all acceptance tests
+└── legacy/simple_chat.py       # Phase 1 prototype archive (not referenced)
 ```
 
 ---
 
-## 4. 环境要求
+## 4. Environment requirements
 
-- **Python 3.12**（推荐，Streamlit Cloud 上也选 3.12）
-- `crewai` 要求 `>=3.10,<3.14`，**3.14 无法安装**
-- 本地用 3.13 也可以（本项目在 3.13.13 上验证通过）
+- **Python 3.12** (recommended; also pick 3.12 on Streamlit Cloud)
+- `crewai` requires `>=3.10,<3.14`; **3.14 cannot install it**
+- Local 3.13 also works (this project was verified on 3.13.13)
 
 ---
 
-## 5. Supabase 配置（一次性）
+## 5. Supabase configuration (one-time)
 
-1. 新建项目，记下 **Project URL** 与 **service_role / Secret key**
-2. SQL Editor 依次执行（顺序不能颠倒，脚本幂等）：
-   1. `database/schema.sql`（6 张表 + RLS + 私有桶 `study-materials`）
-   2. `database/migrations/0002_device_auth.sql`（Owner Key / 设备字段）
-   3. `database/migrations/0003_review_flow.sql`（复习流程字段 + `flow_states`）
-   4. `database/migrations/0004_storage_quota.sql`（容量预留表 + 用量/预留函数）
-   5. `database/migrations/0005_device_qr_binding.sql`（扫码绑定票据表 + 领取函数）
-3. 确认 Storage 里 `study-materials` 是 **private**
-4. 自检：
+1. Create a project and note the **Project URL** and **service_role / Secret key**
+2. Run the following in order in the SQL Editor (order matters; scripts are idempotent):
+   1. `database/schema.sql` (6 tables + RLS + private bucket `study-materials`)
+   2. `database/migrations/0002_device_auth.sql` (Owner Key / device columns)
+   3. `database/migrations/0003_review_flow.sql` (review flow columns + `flow_states`)
+   4. `database/migrations/0004_storage_quota.sql` (capacity reservation table + usage/reservation functions)
+   5. `database/migrations/0005_device_qr_binding.sql` (scan binding ticket table + claim function)
+3. Confirm `study-materials` in Storage is **private**
+4. Self-check:
 
 ```sql
 select table_name from information_schema.tables
@@ -130,21 +130,21 @@ select table_name from information_schema.tables
                       'review_records','uploaded_files','flow_states',
                       'storage_reservations','device_bind_tickets');
 
--- 桶仍为 private、单文件上限 50MB
+-- bucket still private, per-file limit 50MB
 select id, public, file_size_limit from storage.buckets where id='study-materials';
 
--- 当前真实占用（应与 Storage 面板一致）
+-- current real usage (should match the Storage panel)
 select * from public.storage_usage_total('study-materials');
 ```
 
-> 未执行 `0004` 时，上传会被明确拒绝（提示“请先执行 0004_storage_quota.sql”），
-> 不会出现绕过容量检查的写入。
+> Without `0004`, uploads are rejected with a clear message ("please run 0004_storage_quota.sql first"),
+> so there is no way to bypass the capacity check.
 
 ---
 
-## 6. Secrets 配置
+## 6. Secrets configuration
 
-复制模板并填真实值：
+Copy the template and fill in real values:
 
 ```bash
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml
@@ -152,187 +152,187 @@ cp .streamlit/secrets.toml.example .streamlit/secrets.toml
 
 ```toml
 SUPABASE_URL = "https://YOUR-PROJECT-REF.supabase.co"
-SUPABASE_KEY = "sb_secret_..."          # 服务端密钥，绝不放前端
+SUPABASE_KEY = "sb_secret_..."          # server-side key; never expose to the front end
 SUPABASE_BUCKET = "study-materials"
-MAX_UPLOAD_MB = 50                      # 单文件上限（硬上限 50）
-STORAGE_TOTAL_MB = 1024                 # 项目总容量 1 GB（应用级限制）
+MAX_UPLOAD_MB = 50                      # per-file limit (hard limit 50)
+STORAGE_TOTAL_MB = 1024                 # total project capacity 1 GB (application-level limit)
 
 OPENAI_API_KEY = "sk-..."
 OPENAI_MODEL = "deepseek-chat"
-OPENAI_BASE_URL = "https://api.deepseek.com/v1"   # 官方 OpenAI 可留空
+OPENAI_BASE_URL = "https://api.deepseek.com/v1"   # may be left empty for the official OpenAI API
 
-# 可选
-# STORAGE_RESERVATION_TTL_SECONDS = 900   # 上传预留有效期
-# STORAGE_USAGE_CACHE_SECONDS = 60        # 已用空间缓存
-# APP_BASE_URL = "https://YOUR-APP.streamlit.app"  # 可选：覆盖自动推断的扫码地址
-# BIND_TICKET_TTL_SECONDS = 300           # 二维码有效期（5 分钟）
-# BIND_TICKET_ACTIVE_LIMIT = 3            # 同时未完成的二维码数量
+# Optional
+# STORAGE_RESERVATION_TTL_SECONDS = 900   # upload reservation lifetime
+# STORAGE_USAGE_CACHE_SECONDS = 60        # used-space cache
+# APP_BASE_URL = "https://YOUR-APP.streamlit.app"  # optional: override the auto-inferred scan URL
+# BIND_TICKET_TTL_SECONDS = 300           # QR code lifetime (5 minutes)
+# BIND_TICKET_ACTIVE_LIMIT = 3            # number of concurrent unfinished QR codes
 # DEVICE_TOKEN_TTL_DAYS = 30
 # AUTH_PERSISTENCE_MODE = "cookie"      # cookie | query | both
-# AUTH_BOOTSTRAP_KEY = "首次初始化口令"
+# AUTH_BOOTSTRAP_KEY = "first-time initialization passphrase"
 # CREWAI_DATA_DIR = "./.crewai-data"
 ```
 
-> `.streamlit/secrets.toml` 与 `.env` 都已在 `.gitignore` 中。
+> Both `.streamlit/secrets.toml` and `.env` are already in `.gitignore`.
 
-### 存储容量说明（重要）
+### Storage capacity notes (important)
 
-| 项 | 值 | 来源 |
+| Item | Value | Source |
 |---|---|---|
-| 桶 | `study-materials`（private，全项目唯一） | Supabase |
-| 单文件上限 | 50 MB | `MAX_UPLOAD_MB` + 桶 `file_size_limit` + Streamlit `maxUploadSize` |
-| 项目总容量 | 1 GB | `STORAGE_TOTAL_MB`（**应用级限制**） |
-| 已用空间 | Storage 真实对象字节数 | `storage_usage_total()` 统计 `storage.objects` |
+| Bucket | `study-materials` (private, the only bucket in the project) | Supabase |
+| Per-file limit | 50 MB | `MAX_UPLOAD_MB` + bucket `file_size_limit` + Streamlit `maxUploadSize` |
+| Total project capacity | 1 GB | `STORAGE_TOTAL_MB` (**application-level limit**) |
+| Used space | Real Storage object bytes | `storage_usage_total()` counts `storage.objects` |
 
-- **1 GB 是本应用自己执行的额度，不是 Supabase 官方配额**；10 个 Bucket 之类
-  “增加配额”的说法不成立，本项目只用一个桶。
-- 上传流程：校验 50 MB → 数据库原子**预留** → 上传 → 写元数据 → 提交预留；
-  任一步失败都会删除对象并释放预留，不留孤儿文件与错误记录。
-- 并发上传时，先预留者胜出，后到者会看到“已用 + 预留”超出 1 GB 而被拒绝；
-  进程中断遗留的预留 15 分钟（可配）后自动回收。
-- 删除课件：先删 Storage 对象并确认，成功后才删元数据；Storage 删除失败会
-  **保留记录**并提示重试，避免“对象在、记录没了”。
+- **1 GB is a quota enforced by this app itself, not a Supabase official quota**; claims like "10 buckets to get more quota"
+  do not apply — this project uses only one bucket.
+- Upload flow: validate 50 MB → atomic database **reservation** → upload → write metadata → commit reservation;
+  any failed step deletes the object and releases the reservation, leaving no orphan files or bad records.
+- Under concurrent uploads, whoever reserves first wins; later requests see "used + reserved" exceeding 1 GB and are rejected;
+  reservations left by an interrupted process are reclaimed automatically after 15 minutes (configurable).
+- Deleting courseware: delete the Storage object first and confirm; delete metadata only on success; a Storage delete failure
+  **keeps the record** and prompts a retry, avoiding "object exists, record gone".
 
 ---
 
-## 7. 本地运行
+## 7. Running locally
 
 ```bash
 python -m venv .venv
 .venv\Scripts\activate            # Windows
 pip install -r requirements.txt
 
-cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # 填值
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # fill in values
 streamlit run app.py
 ```
 
-首次打开：创建 Owner → 复制 Owner Key → 绑定当前设备 → 进入聊天页。
+First visit: create an Owner → copy the Owner Key → bind this device → enter the chat page.
 
-手机测试（同一 Wi-Fi）：
+Phone testing (same Wi-Fi):
 
 ```bash
 streamlit run app.py --server.address 0.0.0.0
-# 手机访问 http://<电脑局域网IP>:8501
-# 扫码绑定无需额外配置：会自动使用你当前访问的地址（localhost 会自动换成局域网 IP）
+# open http://<computer LAN IP>:8501 on the phone
+# QR binding needs no extra configuration: it automatically uses the address you are currently visiting (localhost is replaced with the LAN IP)
 ```
 
-### 扫码绑定新设备
+### Scan-to-bind a new device
 
-1. 在**已登录的电脑**上打开侧边栏 → 「🔐 设备管理」→「📱 扫码绑定新设备」→ **生成二维码**
-2. 手机相机扫码（或直接打开页面上的链接）
-3. 手机端确认「即将绑定到」的 Owner，填写设备名，点 **确认绑定这台设备**
-4. 回到电脑，在申请卡片里核对设备名与 User-Agent，点 **✅ 批准**
-5. 手机自动收到新凭证并进入聊天页；此后两台设备共用同一个 Owner 的数据
+1. On an **already signed-in desktop**, open the sidebar → "🔐 Device management" → "📱 Bind a new device by QR code" → **Generate QR code**
+2. Scan with the phone camera (or open the link shown on the page directly)
+3. On the phone, confirm the Owner you are "binding to", enter a device name, and click **Bind this device**
+4. Back on the desktop, check the device name and User-Agent in the request card and click **✅ Approve**
+5. The phone automatically receives a new credential and enters the chat page; from then on both devices share the same Owner's data
 
-要点：
+Key points:
 
-- **应用地址自动推断**：默认直接使用你当前浏览器访问的地址（Cloud 即正式域名，局域网即电脑 IP）；
-  本地用 `localhost` 打开时会自动换成电脑的局域网 IP。**无需配置 `APP_BASE_URL`**，
-  仅在自动推断不符合预期时才用它覆盖。
-- 二维码**只**包含一次性票据（`bt_` 前缀），不含 Owner Key，也不含任何 Device Token
-- 票据 5 分钟过期、只能用一次；电脑可随时「拒绝 / 取消 / 撤销批准」
-- 手机领取 Token 还需要只存在于本浏览器会话的 claim secret；刷新丢失时会**失败关闭**，需重新扫码
-- 新设备拿到的是**独立** Device Token；在「已绑定设备」里撤销后立即失效，
-  同时会作废该设备发起的未完成二维码
-- 未安装 `qrcode` 时不会生成图片，页面改为直接显示可复制的链接，功能不受影响
-
----
-
-## 8. 部署到 Streamlit Community Cloud
-
-1. 代码推到 GitHub（确认没有提交 `secrets.toml`）
-2. 打开 <https://share.streamlit.io> → **Create app**
-3. 选择仓库 / 分支 / 入口 `app.py`
-4. **Advanced settings**：
-   - **Python version 选 3.12**（3.14 装不了 crewai，会直接构建失败）
-   - Secrets 粘贴第 6 节内容
-5. Deploy，观察构建日志：应出现 `Successfully installed crewai-...`
-6. 部署完成后，第一台设备用 Owner Key 绑定；手机输入同一个 Owner Key 即可共享数据
-
-**依赖变更后**：改 `requirements.txt` 并 push，Cloud 会自动重装；若没触发，用 **Manage app → Reboot**。彻底重建用 Delete + 重新 Create。
+- **Address auto-inference**: by default it uses the address you are currently visiting (the production domain on Cloud, the computer IP on LAN);
+  when opened locally via `localhost` it automatically switches to the computer's LAN IP. **No need to configure `APP_BASE_URL`**;
+  use it only to override when the inference is not what you expect.
+- The QR code contains **only** a one-time ticket (`bt_` prefix), no Owner Key and no Device Token
+- Tickets expire in 5 minutes and can be used only once; the desktop can "Reject / Cancel / Revert approval" at any time
+- Claiming the Token on the phone also needs a claim secret that exists only in this browser session; if lost on refresh it **fails closed** and you must scan again
+- A new device gets an **independent** Device Token; revoking it in "Bound devices" invalidates it immediately
+  and also invalidates any unfinished QR code it initiated
+- Without `qrcode` installed no image is generated and the page shows a copyable link instead; functionality is unaffected
 
 ---
 
-## 9. 测试
+## 8. Deploying to Streamlit Community Cloud
+
+1. Push the code to GitHub (make sure `secrets.toml` is not committed)
+2. Open <https://share.streamlit.io> → **Create app**
+3. Select the repo / branch / entry `app.py`
+4. **Advanced settings**:
+   - **Choose Python version 3.12** (3.14 cannot install crewai and the build fails directly)
+   - Paste the Secrets from section 6
+5. Deploy and watch the build log: it should show `Successfully installed crewai-...`
+6. After deployment, bind the first device with the Owner Key; enter the same Owner Key on the phone to share data
+
+**After changing dependencies**: edit `requirements.txt` and push; Cloud reinstalls automatically; if it does not trigger, use **Manage app → Reboot**. For a full rebuild, Delete + Create again.
+
+---
+
+## 9. Tests
 
 ```bash
-python -m tests.test_storage          # 第一阶段：存储
-python -m tests.test_database         # 第一阶段：数据库
-python -m tests.test_owner            # 第二阶段：Owner Key
-python -m tests.test_device_binding   # 第二阶段：多设备
+python -m tests.test_storage          # Phase 1: storage
+python -m tests.test_database         # Phase 1: database
+python -m tests.test_owner            # Phase 2: Owner Key
+python -m tests.test_device_binding   # Phase 2: multi-device
 python -m tests.test_device_revocation
 python -m tests.test_data_isolation
-python -m tests.test_outline_agent    # 第三阶段：Agent（离线）
+python -m tests.test_outline_agent    # Phase 3: Agent (offline)
 python -m tests.test_exam_agent
 python -m tests.test_grading_agent
-python -m tests.test_review_flow      # 第三阶段：Flow（真实 DB）
+python -m tests.test_review_flow      # Phase 3: Flow (real DB)
 python -m tests.test_flow_recovery
-python -m tests.test_exam_snapshot    # 第五阶段：提交后原题快照（真实 DB）
-python -m tests.test_storage_quota    # 第四阶段：单桶 1 GB 容量（真实 DB，需 0004）
-python -m tests.test_storage_quota_unit  # 第四阶段：容量纯逻辑（离线）
-python -m tests.test_qr_binding       # 第五阶段：扫码绑定（真实 DB，需 0005）
-python -m tests.test_qr_token_offline # 第五阶段：票据/链接纯逻辑（离线）
-python -m tests.test_ui_services      # 第四阶段：服务层
-python -m tests.test_app_smoke        # 第四阶段：AppTest 冒烟
+python -m tests.test_exam_snapshot    # Phase 5: question snapshot after submission (real DB)
+python -m tests.test_storage_quota    # Phase 4: single-bucket 1 GB capacity (real DB, needs 0004)
+python -m tests.test_storage_quota_unit  # Phase 4: capacity pure logic (offline)
+python -m tests.test_qr_binding       # Phase 5: QR binding (real DB, needs 0005)
+python -m tests.test_qr_token_offline # Phase 5: ticket/link pure logic (offline)
+python -m tests.test_ui_services      # Phase 4: service layer
+python -m tests.test_app_smoke        # Phase 4: AppTest smoke test
 ```
 
-- 所有测试**只用测试 Owner**（随机 UUID），结束会清理自己创建的数据
-- Agent 测试用**假 LLM runner**，零 API 调用；想验证真实模型：`RUN_LIVE_LLM=1 python -m tests.test_outline_agent`
-- 清理第一阶段残留：`python -m tests.cleanup_test_data`
+- All tests use **only a test Owner** (random UUID) and clean up the data they create
+- Agent tests use a **fake LLM runner** with zero API calls; to verify a real model: `RUN_LIVE_LLM=1 python -m tests.test_outline_agent`
+- Clean up Phase 1 leftovers: `python -m tests.cleanup_test_data`
 
 ---
 
-## 10. 故障排查
+## 10. Troubleshooting
 
-| 现象 | 原因 | 处理 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| `No module named 'supabase'` / `'crewai'` | 依赖没装 | `pip install -r requirements.txt` |
-| Cloud 构建报 `No matching distribution found for crewai` | Python 3.14 | Advanced settings 改 3.12，删应用重建 |
-| `column ... does not exist` | 迁移没跑 | 依次执行 0002、0003 |
-| 上传提示「请先执行 0004_storage_quota.sql」 | 容量函数/表不存在 | 执行 `database/migrations/0004_storage_quota.sql` |
-| 扫码提示「请先执行 0005_device_qr_binding.sql」 | 票据表/函数不存在 | 执行 `database/migrations/0005_device_qr_binding.sql` |
-| 扫码后手机打开是空白页 | 手机与电脑不在同一网络 | 本地测试用同一 Wi-Fi；Cloud 部署不会出现此问题 |
-| 提示「自动识别到的地址是 localhost」 | 本地访问且探测不到局域网 IP | 用 `http://<电脑局域网IP>:8501` 打开本站后再生成二维码 |
-| 手机一直「等待电脑批准」 | 电脑上还没点批准 | 在设备管理里点「批准」；二维码过期则重新生成 |
-| 手机提示「申请凭证已丢失」 | 刷新/换浏览器导致 claim secret 丢失 | 电脑上取消这次绑定，重新扫码 |
-| 扫码时不能生成二维码图片 | 未安装 `qrcode` | `pip install "qrcode[pil]"`；不装也可以直接用链接绑定 |
-| 上传提示「项目存储空间不足」 | 已用接近 1 GB | 在侧边栏「已上传课件」删除不需要的课件 |
-| 空间显示与实际不符 | 缓存 60 秒 | 刷新页面，或调小 `STORAGE_USAGE_CACHE_SECONDS` |
-| 表/桶不存在 | `schema.sql` 没跑 | 执行 `database/schema.sql` |
-| 上传成功但大纲生成失败 | LLM 未配置或代理不支持 | 检查 `OPENAI_*`；看日志里的模型报错 |
-| 刷新后掉登录 / 每次都要点「改用链接模式」 | Chrome 拦截了第三方 Cookie（Streamlit Cloud 页面运行在跨站 iframe 中） | **已自动处理**：绑定成功后同时写入 Cookie 与地址栏凭证，Cookie 不可用时自动走链接模式。若无 URL 凭证，重新输入 Owner Key 绑定即可；也可设 `AUTH_PERSISTENCE_MODE="both"` |
-| 「设备已被撤销」 | 在别的设备上撤销了 | 用 Owner Key 重新绑定 |
-| 批改显示 0 分且提示人工复核 | 模型输出非法 JSON | 重试；或降温度 |
-| `PermissionError: ...\CrewAI` | 只读 HOME | 设 `CREWAI_DATA_DIR=./.crewai-data` |
-| 控制台刷 `gbk codec` | Windows 终端编码 | 已在 `prepare_environment()` 自动处理 |
-| 手机打不开 | 不在同一网络/防火墙 | 用局域网 IP；或直接部署到 Cloud 用域名访问 |
+| `No module named 'supabase'` / `'crewai'` | Dependencies not installed | `pip install -r requirements.txt` |
+| Cloud build reports `No matching distribution found for crewai` | Python 3.14 | Change Advanced settings to 3.12, delete and recreate the app |
+| `column ... does not exist` | Migrations not run | Run 0002, 0003 in order |
+| Upload says "please run 0004_storage_quota.sql first" | Capacity functions/tables missing | Run `database/migrations/0004_storage_quota.sql` |
+| Scan says "please run 0005_device_qr_binding.sql first" | Ticket table/functions missing | Run `database/migrations/0005_device_qr_binding.sql` |
+| Phone opens a blank page after scanning | Phone and computer are not on the same network | Use the same Wi-Fi locally; Cloud deployments do not have this issue |
+| Says "the auto-detected address is localhost" | Local access and no LAN IP detected | Open the site via `http://<computer LAN IP>:8501` before generating the QR code |
+| Phone keeps saying "waiting for desktop approval" | Approval not clicked on the desktop | Click "Approve" in Device Management; regenerate the QR code if expired |
+| Phone says "request credential was lost" | Refresh/browser switch lost the claim secret | Cancel the binding on the desktop and scan again |
+| QR code image cannot be generated | `qrcode` not installed | `pip install "qrcode[pil]"`; binding by link also works without it |
+| Upload says "not enough project storage space" | Used space near 1 GB | Delete unneeded courseware in the sidebar's "Uploaded courseware" |
+| Storage display disagrees with reality | 60-second cache | Refresh the page, or lower `STORAGE_USAGE_CACHE_SECONDS` |
+| Table/bucket does not exist | `schema.sql` not run | Run `database/schema.sql` |
+| Upload succeeds but outline generation fails | LLM not configured or proxy does not support it | Check `OPENAI_*`; look at the model error in the logs |
+| Logged out after refresh / always have to click "Use link mode" | Chrome blocked third-party Cookies (Streamlit Cloud pages run in a cross-site iframe) | **Handled automatically**: a successful bind writes both the Cookie and the address-bar credential; when the Cookie is unavailable it falls back to link mode. If the URL credential is lost, re-enter the Owner Key to bind; you can also set `AUTH_PERSISTENCE_MODE="both"` |
+| "Device has been revoked" | Revoked on another device | Re-bind with the Owner Key |
+| Grading shows 0 and asks for manual review | The model output invalid JSON | Retry; or lower the temperature |
+| `PermissionError: ...\CrewAI` | Read-only HOME | Set `CREWAI_DATA_DIR=./.crewai-data` |
+| Console floods `gbk codec` | Windows terminal encoding | Already handled automatically in `prepare_environment()` |
+| Phone cannot open the app | Not on the same network / firewall | Use the LAN IP; or deploy to Cloud and use the domain |
 
 ---
 
-## 11. 安全说明
+## 11. Security notes
 
-- **RLS 不约束 service_role**：数据隔离靠服务端 `owner_id` 过滤 + `auth/guards.py` 的资源归属校验
-- **owner_id 只来自设备 Token 解析**，前端传入会被 `reject_foreign_owner()` 拒绝
-- **设备 Token 只存 sha256**，数据库 CHECK 强制 64 位十六进制
-- **公开卷白名单导出**：`ExamPublicData.to_public_dict()` 是唯一对外出口；提交后回看原题同样只读这一出口，UI 永远拿不到内部试卷对象
-- Cookie 无法 HttpOnly（Streamlit 限制），因此 Token 支持随时撤销、有 `dt_` 前缀便于泄漏排查
-- 首次初始化建议设置 `AUTH_BOOTSTRAP_KEY`，避免"第一个访客成为 Owner"
-- **容量统计与记账只在服务端**：`storage_usage_total()` 等函数只授予 `service_role`，
-  `storage_reservations` 开启 RLS 且回收 `anon`/`authenticated` 全部权限
-- **容量预留带 TTL**：崩溃的上传不会永久占用额度；所有删除/提交操作都带预留 id，幂等
-- **扫码票据**：`device_bind_tickets` 只存 `bt_` 票据与 `bc_` claim 的 sha256；
-  二维码不含 Owner Key / Device Token；5 分钟过期、一次性使用；
-  **必须由已认证的电脑批准**，且领取 Token 需手机会话内的 claim secret（防截图转发）
-- **新设备独立 Token**：不会复用发起设备的 Token；撤销即时生效并作废其发起的票据
+- **RLS does not restrict service_role**: data isolation relies on server-side `owner_id` filtering + the ownership checks in `auth/guards.py`
+- **owner_id comes only from device Token resolution**; a front-end-supplied value is rejected by `reject_foreign_owner()`
+- **Device Tokens are stored only as sha256**; a database CHECK enforces 64 hex characters
+- **Public exam whitelist export**: `ExamPublicData.to_public_dict()` is the only outward path; reviewing questions after submission also goes through it, and the UI never receives the internal exam object
+- Cookies cannot be HttpOnly (a Streamlit limitation), so Tokens are revocable at any time and have a `dt_` prefix for easy leak triage
+- For first-time initialization, setting `AUTH_BOOTSTRAP_KEY` is recommended to avoid "the first visitor becomes the Owner"
+- **Capacity statistics and accounting are server-side only**: functions such as `storage_usage_total()` are granted only to `service_role`;
+  `storage_reservations` has RLS enabled with all privileges revoked from `anon`/`authenticated`
+- **Reservations have a TTL**: a crashed upload never holds quota forever; all delete/commit operations carry the reservation id and are idempotent
+- **Scan tickets**: `device_bind_tickets` stores only the sha256 of `bt_` tickets and `bc_` claims;
+  the QR code contains no Owner Key / Device Token; 5-minute expiry, single use;
+  **must be approved by an authenticated desktop**, and claiming the Token requires the phone session's claim secret (prevents screenshot forwarding)
+- **New devices get independent Tokens**: never reusing the initiating device's Token; revocation takes effect immediately and invalidates the tickets it initiated
 
 ---
 
-## 12. 已知限制
+## 12. Known limitations
 
-- 长课件（>2.4 万字符）在做大纲时会被截断，未实现分块检索（pgvector）
-- 一次会话里有多份试卷（重练新建记录）；主界面显示**最近一次**，其它次通过「测验记录」下拉只读回看
-- **项目容量 1 GB 是应用级限制**，Supabase 官方配额可能与之不同，以 Dashboard 的 Usage 为准
-- 已用空间缓存 60 秒（`STORAGE_USAGE_CACHE_SECONDS`），上传/删除后会被主动失效
-- 递归列举兜底路径单层每页 100 条、最多 200 页；正常容量下不会触发上限
-- Streamlit Cloud 免费实例有内存/CPU 上限，超长课件与多 Agent 调用可能触发限流
-- 答疑是"全文塞上下文"，不是 RAG
+- Long courseware (>24,000 characters) is truncated when outlining; chunk retrieval (pgvector) is not implemented
+- A session can hold multiple exams (retakes create new records); the main UI shows the **latest**, and others are viewable read-only via the "Quiz history" dropdown
+- **The 1 GB project capacity is an application-level limit**; Supabase official quotas may differ — refer to the Dashboard Usage
+- Used space is cached for 60 seconds (`STORAGE_USAGE_CACHE_SECONDS`), invalidated on upload/delete
+- The recursive listing fallback uses 100 entries per page per level, up to 200 pages; normal capacity never hits the cap
+- Streamlit Cloud free instances have memory/CPU limits; very long courseware and multiple Agent calls may trigger throttling
+- Q&A is "stuff the full text into context", not RAG

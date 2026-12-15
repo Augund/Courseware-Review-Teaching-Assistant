@@ -1,16 +1,16 @@
-"""第二阶段 · 设备绑定与跨设备共享测试。
+"""Phase 2 · Device binding and cross-device sharing tests.
 
-运行：python -m tests.test_device_binding
+Run: python -m tests.test_device_binding
 
-对应验收场景：
-  测试 1 电脑首次绑定
-  测试 2 手机首次绑定（同一 Owner Key）
-  测试 3 两台设备得到完全相同的 owner_id
-  测试 4 电脑创建会话，手机可读
-  测试 5 手机写入消息，电脑可读
-  测试 7 错误 Owner Key 绑定失败
-  测试 9 刷新后仍能识别（重新用同一 Token 解析）
-  测试 10 数据库不存在明文设备 Token
+Acceptance scenarios:
+  Test 1  First desktop bind
+  Test 2  First phone bind (same Owner Key)
+  Test 3  Both devices get exactly the same owner_id
+  Test 4  Desktop creates a session; phone can read it
+  Test 5  Phone writes a message; desktop can read it
+  Test 7  Binding with a wrong Owner Key fails
+  Test 9  Still recognized after refresh (re-resolve with the same Token)
+  Test 10 No plaintext device Token in the database
 """
 
 from __future__ import annotations
@@ -34,11 +34,11 @@ PHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148
 
 
 def main() -> int:
-    h = Harness("第二阶段 · 设备绑定与跨设备共享")
+    h = Harness("Phase 2 · Device binding and cross-device sharing")
     if not require_stage2_schema():
         return 2
 
-    pair = h.check("创建测试 Owner", lambda: owner_manager.create_owner())
+    pair = h.check("Create a test Owner", lambda: owner_manager.create_owner())
     if pair is None:
         return h.summary()
 
@@ -47,16 +47,16 @@ def main() -> int:
 
     try:
         # ------------------------------------------------------------------
-        h.section("[测试 1] 电脑首次绑定")
+        h.section("[Test 1] First desktop bind")
         pc = h.check(
-            "电脑输入 Owner Key 绑定成功",
+            "Desktop binds successfully with Owner Key",
             lambda: device_auth.bind_device(owner_key, "My Laptop", user_agent=PC_UA),
         )
 
         # ------------------------------------------------------------------
-        h.section("[测试 2] 手机首次绑定（同一个 Owner Key）")
+        h.section("[Test 2] First phone bind (same Owner Key)")
         phone = h.check(
-            "手机输入同一个 Owner Key 绑定成功",
+            "Phone binds successfully with the same Owner Key",
             lambda: device_auth.bind_device(owner_key, "My Phone", user_agent=PHONE_UA),
         )
 
@@ -64,204 +64,204 @@ def main() -> int:
             return h.summary()
 
         # ------------------------------------------------------------------
-        h.section("[测试 3] 统一 Owner ID")
+        h.section("[Test 3] Unified Owner ID")
         h.assert_that(
-            "电脑与手机的 owner_id 完全相同",
+            "Desktop and phone owner_id are exactly the same",
             lambda: _assert_equal(pc.owner_id, phone.owner_id),
         )
         h.assert_that(
-            "owner_id 等于初始化时的 owner",
+            "owner_id equals the owner created at initialization",
             lambda: _assert_equal(pc.owner_id, owner_id),
         )
         h.assert_that(
-            "两台设备有不同的 device_id",
+            "The two devices have different device_id values",
             lambda: _assert_true(pc.device_id != phone.device_id),
         )
         h.assert_that(
-            "两台设备有不同 Token",
+            "The two devices have different Tokens",
             lambda: _assert_true(pc.device_token != phone.device_token),
         )
 
-        rows = h.check("devices 表可读到两台设备", lambda: device_repository.list_devices(owner_id))
+        rows = h.check("devices table returns two devices", lambda: device_repository.list_devices(owner_id))
         if rows is not None:
-            h.assert_that("设备数量为 2", lambda: _assert_equal(len(rows), 2))
+            h.assert_that("Device count is 2", lambda: _assert_equal(len(rows), 2))
             names = sorted(row["device_name"] for row in rows)
             h.assert_that(
-                "设备名称正确保存",
+                "Device name is saved correctly",
                 lambda: _assert_equal(names, ["My Laptop", "My Phone"]),
             )
             h.assert_that(
-                "User-Agent 已保存",
+                "User-Agent is saved",
                 lambda: _assert_true(any((row.get("user_agent") or "").startswith("Mozilla") for row in rows)),
             )
             h.assert_that(
-                "列表不包含明文 Token",
+                "The list contains no plaintext Token",
                 lambda: _assert_no_plaintext(rows, [pc.device_token, phone.device_token]),
             )
 
         # ------------------------------------------------------------------
-        h.section("[测试 4] 电脑创建会话，手机可读")
+        h.section("[Test 4] Desktop creates a session; phone can read it")
         session = h.check(
-            "电脑创建复习会话",
-            lambda: chat_repository.create_session(owner_id, title="来自电脑的会话"),
+            "Desktop creates a study session",
+            lambda: chat_repository.create_session(owner_id, title="Session from desktop"),
         )
         phone_ctx = h.check(
-            "手机用设备 Token 解析身份",
+            "Phone resolves identity with its device Token",
             lambda: device_auth.verify_device(phone.device_token),
         )
         if session and phone_ctx:
             h.check(
-                "手机通过归属校验读取会话",
+                "Phone reads the session through the ownership check",
                 lambda: require_session(session["id"], phone_ctx),
             )
             h.check(
-                "手机在会话列表中看到电脑创建的会话",
+                "Phone sees the desktop-created session in the session list",
                 lambda: _assert_session_visible(session["id"], phone_ctx.owner_id),
             )
 
         # ------------------------------------------------------------------
-        h.section("[测试 5] 手机写入消息，电脑可读")
+        h.section("[Test 5] Phone writes a message; desktop can read it")
         if session and phone_ctx:
             h.check(
-                "手机保存一条消息",
+                "Phone saves a message",
                 lambda: chat_repository.save_message(
-                    phone_ctx.owner_id, session["id"], "user", "这是我手机提交的答案"
+                    phone_ctx.owner_id, session["id"], "user", "This is my answer submitted from the phone"
                 ),
             )
             pc_ctx = h.check(
-                "电脑用设备 Token 解析身份",
+                "Desktop resolves identity with its device Token",
                 lambda: device_auth.verify_device(pc.device_token),
             )
             if pc_ctx:
                 h.check(
-                    "电脑读到手机写入的消息",
-                    lambda: _assert_message_visible(session["id"], pc_ctx.owner_id, "手机提交"),
+                    "Desktop reads the message written by the phone",
+                    lambda: _assert_message_visible(session["id"], pc_ctx.owner_id, "submitted from the phone"),
                 )
 
         # ------------------------------------------------------------------
-        h.section("[测试 9] 刷新恢复（用同一 Token 重新解析）")
+        h.section("[Test 9] Refresh recovery (re-resolve with the same Token)")
         again = h.check(
-            "电脑刷新后用 Cookie 里的 Token 仍能识别",
+            "Desktop is still recognized after refresh with the Token in the Cookie",
             lambda: device_auth.verify_device(pc.device_token),
         )
         if again is not None:
             h.assert_that(
-                "刷新前后是同一台设备",
+                "Same device before and after refresh",
                 lambda: _assert_equal(again.device_id, pc.device_id),
             )
             h.assert_that(
-                "刷新前后是同一个 owner",
+                "Same owner before and after refresh",
                 lambda: _assert_equal(again.owner_id, owner_id),
             )
 
         # ------------------------------------------------------------------
-        h.section("[测试 7] 错误 Owner Key")
+        h.section("[Test 7] Wrong Owner Key")
         h.expect(
-            "错误 Key 绑定失败",
+            "Binding with a wrong Key fails",
             lambda: device_auth.bind_device(generate_owner_key(), "Evil Phone"),
             InvalidOwnerKeyError,
         )
         h.expect(
-            "格式非法的 Key 绑定失败",
+            "Binding with a malformed Key fails",
             lambda: device_auth.bind_device("123456", "Evil Phone"),
             InvalidOwnerKeyError,
         )
         h.expect(
-            "空 Key 绑定失败",
+            "Binding with an empty Key fails",
             lambda: device_auth.bind_device("", "Evil Phone"),
             InvalidOwnerKeyError,
         )
         h.expect(
-            "空设备名被拒绝",
+            "Empty device name is rejected",
             lambda: device_auth.bind_device(owner_key, "   "),
             ValidationError,
         )
         h.expect(
-            "超长设备名被拒绝",
+            "Overlong device name is rejected",
             lambda: device_auth.bind_device(owner_key, "x" * 101),
             ValidationError,
         )
 
         # ------------------------------------------------------------------
-        h.section("[测试 10] Token 安全")
+        h.section("[Test 10] Token security")
         h.assert_that(
-            "设备 Token 格式合法（dt_ 前缀）",
+            "Device Token format is valid (dt_ prefix)",
             lambda: _assert_true(looks_like_device_token(pc.device_token)),
         )
         h.assert_that(
-            "Token 长度足够（>= 40 字符）",
+            "Token is long enough (>= 40 chars)",
             lambda: _assert_true(len(pc.device_token) >= 40),
         )
         fresh = device_repository.list_devices(owner_id)
         h.assert_that(
-            "整表扫描不存在明文 Token",
+            "Full-table scan finds no plaintext Token",
             lambda: _assert_no_plaintext(fresh, [pc.device_token, phone.device_token]),
         )
         h.assert_that(
-            "所有 device_token_hash 都是 64 位十六进制",
+            "All device_token_hash values are 64 hex characters",
             lambda: _assert_all_hashes(fresh),
         )
 
         # ------------------------------------------------------------------
-        h.section("[附加] 设备列表脱敏")
+        h.section("[Additional] Device list sanitization")
         devices_view = h.check(
-            "get_bound_devices() 返回脱敏视图",
+            "get_bound_devices() returns a sanitized view",
             lambda: device_auth.get_bound_devices(
                 device_auth.verify_device(pc.device_token)
             ),
         )
         if devices_view is not None:
             h.assert_that(
-                "视图中没有 device_token_hash 字段",
+                "The view has no device_token_hash field",
                 lambda: _assert_true(all("device_token_hash" not in d for d in devices_view)),
             )
 
     finally:
-        h.section("[清理]")
-        h.check("删除测试数据", lambda: _cleanup(owner_id))
+        h.section("[Cleanup]")
+        h.check("Delete test data", lambda: _cleanup(owner_id))
 
     return h.summary()
 
 
 # ---------------------------------------------------------------------------
-# 断言辅助
+# Assertion helpers
 # ---------------------------------------------------------------------------
 def _assert_true(value: object) -> None:
-    assert bool(value), f"期望 True，实际 {value!r}"
+    assert bool(value), f"Expected True, got {value!r}"
 
 
 def _assert_equal(actual: object, expected: object) -> None:
-    assert actual == expected, f"期望 {expected!r}，实际 {actual!r}"
+    assert actual == expected, f"Expected {expected!r}, got {actual!r}"
 
 
 def _assert_no_plaintext(rows: list[dict], tokens: list[str]) -> None:
     for row in rows:
         serialized = str(row)
         for token in tokens:
-            assert token not in serialized, "数据库行里出现了明文 Token！"
-        assert row.get("device_token_hash") not in tokens, "哈希字段竟然是明文 Token"
+            assert token not in serialized, "A plaintext Token appeared in the database row!"
+        assert row.get("device_token_hash") not in tokens, "The hash field is a plaintext Token!"
 
 
 def _assert_all_hashes(rows: list[dict]) -> None:
     for row in rows:
         value = str(row.get("device_token_hash") or "")
-        assert len(value) == 64, f"哈希长度错误：{len(value)}"
-        assert all(c in "0123456789abcdef" for c in value), "哈希含非十六进制字符"
+        assert len(value) == 64, f"Wrong hash length: {len(value)}"
+        assert all(c in "0123456789abcdef" for c in value), "Hash contains non-hex characters"
 
 
 def _assert_session_visible(session_id: str, owner_id: str) -> None:
     sessions = chat_repository.get_sessions(owner_id, limit=50)
-    assert any(s["id"] == session_id for s in sessions), "会话未出现在列表中"
+    assert any(s["id"] == session_id for s in sessions), "Session did not appear in the list"
 
 
 def _assert_message_visible(session_id: str, owner_id: str, keyword: str) -> None:
     messages = chat_repository.get_messages(session_id, owner_id, limit=50)
-    assert any(keyword in m["content"] for m in messages), f"未读到包含 {keyword!r} 的消息"
+    assert any(keyword in m["content"] for m in messages), f"No message containing {keyword!r} was found"
 
 
 def _cleanup(owner_id: str) -> None:
     cleanup_owner(owner_id)
-    assert owner_manager.get_owner(owner_id) is None, "owner 未被清理"
+    assert owner_manager.get_owner(owner_id) is None, "owner was not cleaned up"
 
 
 if __name__ == "__main__":

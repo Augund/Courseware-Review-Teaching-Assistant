@@ -1,17 +1,18 @@
-"""CrewAI 运行环境适配层。
+"""CrewAI runtime adaptation layer.
 
-三个必须处理的现实问题：
+Three real-world issues that must be handled:
 
-1. **数据目录**：CrewAI 启动时会在 `%LOCALAPPDATA%/CrewAI` 或 XDG 数据目录
-   建库。容器 / 只读 HOME / 受限沙箱里这会直接抛 PermissionError。
-   设置 `CREWAI_DATA_DIR` 即可重定向到可写目录。
+1. **Data directory**: CrewAI creates its database under `%LOCALAPPDATA%/CrewAI` or the XDG
+   data directory on startup. In containers / read-only HOME / restricted sandboxes this
+   raises PermissionError directly. Setting `CREWAI_DATA_DIR` redirects it to a writable directory.
 
-2. **控制台编码**：CrewAI 的事件总线会打印 emoji，Windows 控制台默认 GBK
-   会刷一屏 `'gbk' codec can't encode character` 错误。这里把 stdout/stderr
-   切到 UTF-8 并容错。
+2. **Console encoding**: CrewAI's event bus prints emoji, and the Windows console's default GBK
+   floods the screen with `'gbk' codec can't encode character` errors. Here stdout/stderr
+   are switched to UTF-8 with error replacement.
 
-3. **LLM 走 OpenAI 兼容端点**：不依赖 tool-calling，统一要求模型输出 JSON
-   文本，再由我们解析+校验。这样即使代理不支持函数调用也能用。
+3. **LLM via an OpenAI-compatible endpoint**: no tool-calling dependency; the model is always
+   asked to output JSON text, which we parse and validate. This way it works even when a proxy
+   does not support function calling.
 """
 
 from __future__ import annotations
@@ -30,10 +31,10 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# 环境准备
+# Environment preparation
 # ---------------------------------------------------------------------------
 def prepare_environment() -> None:
-    """在导入 crewai 之前调用，修好数据目录与控制台编码。"""
+    """Call before importing crewai to fix the data directory and console encoding."""
     _ensure_utf8_console()
     _redirect_data_dir()
 
@@ -57,11 +58,11 @@ def _redirect_data_dir() -> None:
     try:
         os.makedirs(target, exist_ok=True)
     except OSError as exc:
-        logger.warning("CREWAI_DATA_DIR 不可用（%s）：%s", target, exc)
+        logger.warning("CREWAI_DATA_DIR is not usable (%s): %s", target, exc)
         return
 
-    # CrewAI 的 TokenManager 直接读 LOCALAPPDATA / XDG_DATA_HOME，
-    # 这里必须强制覆盖（setdefault 在已有该环境变量时不会生效）。
+    # CrewAI's TokenManager reads LOCALAPPDATA / XDG_DATA_HOME directly,
+    # so this must force-overwrite (setdefault does nothing if the variable already exists).
     os.environ["LOCALAPPDATA"] = target
     os.environ.setdefault("XDG_DATA_HOME", target)
     try:
@@ -70,11 +71,11 @@ def _redirect_data_dir() -> None:
         paths.db_storage_path = lambda: target  # type: ignore[assignment]
         paths.account_data_dir = lambda: __import__("pathlib").Path(target)  # type: ignore[assignment]
     except Exception as exc:  # noqa: BLE001
-        logger.debug("无法重定向 CrewAI 数据目录：%s", exc)
+        logger.debug("Could not redirect the CrewAI data directory: %s", exc)
 
 
 # ---------------------------------------------------------------------------
-# LLM 配置
+# LLM configuration
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class LLMConfig:
@@ -94,10 +95,10 @@ class LLMConfig:
 
 
 def get_llm_config() -> LLMConfig:
-    """读取 LLM 配置。
+    """Read LLM configuration.
 
-    优先新命名（OPENAI_*），兼容第二阶段之前的旧命名（API_KEY/BASE_URL/MODEL），
-    避免用户已有 .env 失效。
+    Prefers the new naming (OPENAI_*), while remaining compatible with the legacy naming
+    used before Phase 2 (API_KEY/BASE_URL/MODEL) so existing .env files keep working.
     """
     from config.settings import read_secret
 
@@ -125,12 +126,12 @@ def get_llm_config() -> LLMConfig:
 
 
 def build_crewai_llm(config: LLMConfig | None = None):
-    """构造 crewai.LLM（延迟导入，避免无密钥时也付导入代价）。"""
+    """Construct a crewai.LLM (deferred import to avoid the import cost when no key is set)."""
     prepare_environment()
     config = config or get_llm_config()
     if not config.is_ready:
         raise RuntimeError(
-            "LLM 未配置：请设置 OPENAI_API_KEY / OPENAI_MODEL（BASE_URL 可选）"
+            "LLM is not configured: please set OPENAI_API_KEY / OPENAI_MODEL (OPENAI_BASE_URL is optional)"
         )
     from crewai import LLM
 
@@ -141,38 +142,39 @@ def build_crewai_llm(config: LLMConfig | None = None):
     }
     if config.base_url:
         kwargs["base_url"] = config.base_url
-    logger.info("创建 CrewAI LLM：%s", config.masked())
+    logger.info("Creating CrewAI LLM: %s", config.masked())
     return LLM(**kwargs)
 
 
 # ---------------------------------------------------------------------------
-# 结构化输出：要求模型返回 JSON，本地解析并校验
+# Structured output: ask the model for JSON, parse and validate locally
 # ---------------------------------------------------------------------------
 class AgentOutputError(RuntimeError):
-    """模型输出无法解析成期望的结构。"""
+    """The model output could not be parsed into the expected structure."""
 
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
 def extract_json(text: str) -> Any:
-    """从模型输出里稳健地抠出 JSON。
+    """Robustly extract JSON from model output.
 
-    兼容：纯 JSON、```json 代码块、前后带解释文字、单引号包裹等常见形态。
+    Handles: pure JSON, ```json code blocks, explanatory text before/after, single-quoted
+    wrappers and other common shapes.
     """
     if not text or not text.strip():
-        raise AgentOutputError("模型返回为空")
+        raise AgentOutputError("The model returned an empty response")
 
     raw = text.strip()
 
-    # 1) 代码块优先
+    # 1) Prefer fenced code blocks
     fenced = _FENCE_RE.search(raw)
     candidates = []
     if fenced:
         candidates.append(fenced.group(1).strip())
     candidates.append(raw)
 
-    # 2) 从第一个 { 或 [ 开始做括号配平扫描
+    # 2) Balance-scan from the first { or [
     for candidate in candidates:
         parsed = _try_load(candidate)
         if parsed is not None:
@@ -183,7 +185,7 @@ def extract_json(text: str) -> Any:
             if parsed is not None:
                 return parsed
 
-    raise AgentOutputError(f"无法从模型输出中解析 JSON，原文前 200 字：{raw[:200]}")
+    raise AgentOutputError(f"Could not parse JSON from model output; first 200 chars: {raw[:200]}")
 
 
 def _try_load(text: str) -> Any | None:
@@ -225,9 +227,9 @@ def _balanced_slice(text: str) -> str | None:
     return None
 
 
-#: 统一的 JSON 输出要求（放进每个 Task 的 expected_output）
+#: Shared JSON-output requirement (included in each Task's expected_output)
 JSON_ONLY_RULE = (
-    "只输出一个 JSON 对象，不要输出任何解释、前言、Markdown 代码块标记或多余文字。"
+    "Output only a single JSON object. Do not include any explanation, preamble, Markdown code-fence markers, or extra text."
 )
 
 
@@ -237,10 +239,10 @@ def build_crew_runner(
     goal: str,
     backstory: str,
 ) -> Callable[[str, str], str]:
-    """构造一个"CrewAI 单 Agent 单 Task"执行器。
+    """Build a "CrewAI single-Agent single-Task" executor.
 
-    返回函数签名 (description, expected_output) -> 模型文本。
-    测试里可以替换成假的 runner，从而不产生 API 调用。
+    Returns a function with signature (description, expected_output) -> model text.
+    Tests can substitute a fake runner so no API calls are made.
     """
 
     def run(description: str, expected_output: str) -> str:

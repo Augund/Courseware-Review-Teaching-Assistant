@@ -1,7 +1,7 @@
-"""agents 包：三个 CrewAI Agent（Outline Teacher / Examiner / Grading Teacher）。
+"""agents package: three CrewAI agents (Outline Teacher / Examiner / Grading Teacher).
 
-导入本包不会触发 crewai 的导入；crewai 只在真正执行任务时才延迟加载，
-这样单元测试可以注入假 runner，零 API 调用。
+Importing this package does not import crewai; crewai is loaded lazily only when a task is
+actually executed, so unit tests can inject a fake runner with zero API calls.
 """
 
 from agents.examiner import Examiner  # noqa: F401

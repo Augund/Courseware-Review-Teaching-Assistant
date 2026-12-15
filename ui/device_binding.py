@@ -1,14 +1,14 @@
-"""设备绑定页面。
+"""Device binding page.
 
-对外只暴露一个入口：render_binding_gate()
-  * 已绑定 → 返回 OwnerContext
-  * 未绑定 → 渲染绑定界面并返回 None（调用方应 st.stop()）
+Exposes only one entry point: render_binding_gate()
+  * Bound → returns OwnerContext
+  * Unbound → renders the binding UI and returns None (the caller should st.stop())
 
-四种状态：
-  0. 网址带扫码票据（?bind_ticket=bt_...）→ 手机扫码绑定页（优先）
-  1. 系统还没有 Owner      → 显示初始化面板（可选口令保护）
-  2. 有 Owner 但没有设备   → 显示 Owner Key + 设备名绑定表单
-  3. 已绑定                → 直接放行
+Four states:
+  0. URL has a scan ticket (?bind_ticket=bt_...) → phone scan binding page (priority)
+  1. The system has no Owner yet → show the initialization panel (optional passphrase protection)
+  2. An Owner exists but no device → show the Owner Key + device name binding form
+  3. Bound → let through directly
 """
 
 from __future__ import annotations
@@ -29,21 +29,21 @@ NEW_OWNER_KEY = "_new_owner_key"
 
 
 # ---------------------------------------------------------------------------
-# 入口
+# Entry point
 # ---------------------------------------------------------------------------
 def render_binding_gate() -> OwnerContext | None:
-    """返回已认证上下文；未认证时渲染绑定界面并返回 None。"""
+    """Return the authenticated context; when unauthenticated, render the binding UI and return None."""
     ctx = device_auth.get_current_owner()
     if ctx is not None:
         _clear_scan_query()
         return ctx
 
-    # 手机扫码打开的链接：优先渲染扫码绑定页，不显示 Owner Key 表单
+    # A link opened by phone scan: render the scan binding page first and do not show the Owner Key form
     if _render_scan_entry():
         return None
 
-    # Cookie 写入后回读验证：若浏览器（如 Cloud 的第三方上下文）拦截了 Cookie，
-    # 立刻自动降级为 URL 凭证模式，用户无需再手动点“改用链接模式”。
+    # After writing the Cookie, read it back to verify: if the browser (e.g. Cloud's third-party context) blocked the Cookie,
+    # immediately fall back to URL credential mode automatically, without the user having to click "Use link mode".
     _auto_downgrade_if_cookie_blocked()
 
     error = device_auth.pop_auth_error()
@@ -61,7 +61,7 @@ def render_binding_gate() -> OwnerContext | None:
 
 
 def _auto_downgrade_if_cookie_blocked() -> None:
-    """Cookie 没写进去时自动切到 URL 凭证，避免卡在绑定页。"""
+    """When the Cookie was not written, automatically switch to a URL credential so the user is not stuck on the binding page."""
     token = st.session_state.get(PENDING_TOKEN_KEY)
     if not token:
         return
@@ -71,10 +71,10 @@ def _auto_downgrade_if_cookie_blocked() -> None:
         verified = None
 
     if verified is False:
-        logger.info("Cookie 写入未生效，自动降级为 URL 凭证模式")
+        logger.info("Cookie write did not take effect; falling back to URL credential mode automatically")
         retry = st.session_state.pop("_retry_cookie", False)
         if retry:
-            # 用户手动点过“重新尝试 Cookie”仍被拦截：明确告知原因，不再静默重跑
+            # The user manually clicked "Retry Cookie" and it was still blocked: state the reason clearly instead of silently rerunning
             st.session_state["_cookie_blocked_notice"] = "retry"
         else:
             st.session_state["_cookie_blocked_notice"] = "auto"
@@ -84,13 +84,13 @@ def _auto_downgrade_if_cookie_blocked() -> None:
         except Exception:  # noqa: BLE001
             pass
     elif verified is True:
-        # Cookie 已确认生效：清掉暂存的明文 Token（安全）
+        # Cookie confirmed working: clear the temporarily stored plaintext Token (security)
         st.session_state.pop(PENDING_TOKEN_KEY, None)
         st.session_state.pop("_cookie_blocked_notice", None)
 
 
 def _render_scan_entry() -> bool:
-    """如果 URL 里带扫码票据，渲染手机绑定页并返回 True。"""
+    """If the URL has a scan ticket, render the phone binding page and return True."""
     from services.device_binding_service import QUERY_PARAM, extract_ticket, is_reachable_by_phone
 
     raw = None
@@ -98,14 +98,14 @@ def _render_scan_entry() -> bool:
         raw = st.query_params.get(QUERY_PARAM)
         if isinstance(raw, list):
             raw = raw[0] if raw else None
-    except Exception:  # noqa: BLE001 - 非 Streamlit 运行期
+    except Exception:  # noqa: BLE001 - outside Streamlit runtime
         return False
 
     if not raw:
         return False
 
     if extract_ticket(str(raw)) is None:
-        st.error("绑定链接格式不正确，请在电脑上重新生成二维码。")
+        st.error("The binding link format is invalid. Please generate a new QR code on the desktop.")
         _clear_scan_query()
         return True
 
@@ -116,7 +116,7 @@ def _render_scan_entry() -> bool:
 
 
 def _clear_scan_query() -> None:
-    """绑定完成后把票据从地址栏移除，避免泄露到浏览记录/Referer。"""
+    """After binding completes, remove the ticket from the address bar to avoid leaking it into history/Referer."""
     from services.device_binding_service import QUERY_PARAM
 
     try:
@@ -127,35 +127,35 @@ def _clear_scan_query() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 状态 1：首次初始化
+# State 1: first-time initialization
 # ---------------------------------------------------------------------------
 def _render_initialization() -> None:
-    st.subheader("👋 首次使用：初始化个人 Owner")
+    st.subheader("👋 First use: initialize your personal Owner")
     st.markdown(
-        "系统会为你生成一个**只属于你**的 Owner ID 和一枚 **Owner Key**。\n\n"
-        "- Owner ID 是内部标识，不能用来登录。\n"
-        "- Owner Key 只在**第一次绑定新设备**时需要输入。\n"
-        "- Key 只显示一次，请立刻保存到密码管理器。"
+        "The system will generate an Owner ID and an **Owner Key** that belong **only to you**.\n\n"
+        "- The Owner ID is an internal identifier and cannot be used to log in.\n"
+        "- The Owner Key is only needed when **binding a new device for the first time**.\n"
+        "- The Key is shown only once; save it to a password manager right away."
     )
 
     settings = get_settings()
     bootstrap_input = ""
     if settings.auth_bootstrap_key:
-        st.info("已启用初始化口令保护：创建 Owner 需要输入 AUTH_BOOTSTRAP_KEY。")
-        bootstrap_input = st.text_input("初始化口令", type="password")
+        st.info("Initialization passphrase protection is enabled: creating an Owner requires AUTH_BOOTSTRAP_KEY.")
+        bootstrap_input = st.text_input("Initialization passphrase", type="password")
 
-    if st.button("创建我的 Owner", type="primary", use_container_width=True):
+    if st.button("Create my Owner", type="primary", use_container_width=True):
         try:
             result = owner_manager.bootstrap_owner(bootstrap_input or None)
         except AuthError as exc:
             st.error(str(exc))
             return
         except Exception as exc:  # noqa: BLE001
-            st.error(f"初始化失败：{exc}")
+            st.error(f"Initialization failed: {exc}")
             return
 
         if result is None:
-            st.info("Owner 已存在，请直接输入 Owner Key 绑定设备。")
+            st.info("An Owner already exists; enter the Owner Key directly to bind a device.")
             st.rerun()
 
         st.session_state[NEW_OWNER_KEY] = result["owner_key"]
@@ -169,23 +169,23 @@ def _render_new_owner_key() -> None:
     if not key:
         return
 
-    st.success("Owner 创建成功！下面是你的 Owner Key（只显示这一次）：")
+    st.success("Owner created! Here is your Owner Key (shown this once only):")
     st.code(key, language=None)
     st.warning(
-        "⚠️ 请立刻复制保存。关闭页面后将无法再次查看；"
-        "如果丢失，只能通过已绑定的设备重新生成。"
+        "⚠️ Copy and save it right away. Once the page is closed it can never be viewed again; "
+        "if lost, it can only be regenerated from an already-bound device."
     )
 
 
 # ---------------------------------------------------------------------------
-# 状态 2：绑定设备
+# State 2: bind a device
 # ---------------------------------------------------------------------------
 def _render_bind_form() -> None:
-    st.subheader("🔗 绑定这台设备")
+    st.subheader("🔗 Bind this device")
 
     new_key = st.session_state.get(NEW_OWNER_KEY)
     if new_key:
-        st.caption("已自动填入刚生成的 Owner Key，填写设备名即可完成绑定。")
+        st.caption("The newly generated Owner Key has been filled in automatically; enter a device name to complete binding.")
 
     with st.form("bind_device_form"):
         owner_key = st.text_input(
@@ -193,15 +193,15 @@ def _render_bind_form() -> None:
             value=new_key or "",
             type="password",
             placeholder="ok_...",
-            help="在任意一台已绑定设备上生成，只用于绑定新设备。",
+            help="Generated on any already-bound device; used only to bind a new device.",
         )
         device_name = st.text_input(
-            "设备名称",
+            "Device name",
             value=_guess_device_name(),
             max_chars=100,
-            help="例如 My Laptop / My Phone，方便日后在设备管理里区分。",
+            help="For example My Laptop / My Phone, to tell devices apart in Device Management later.",
         )
-        submitted = st.form_submit_button("绑定", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("Bind", type="primary", use_container_width=True)
 
     if not submitted:
         return
@@ -216,29 +216,29 @@ def _render_bind_form() -> None:
         st.error(str(exc))
         return
     except Exception as exc:  # noqa: BLE001
-        logger.exception("绑定设备失败")
-        st.error(f"绑定失败：{exc}")
+        logger.exception("Device binding failed")
+        st.error(f"Binding failed: {exc}")
         return
 
-    # 只在服务端 session_state 暂存，用于 Cookie 失败时的兜底
+    # Stored only temporarily in server-side session_state, as a fallback when the Cookie fails
     st.session_state[PENDING_TOKEN_KEY] = result.device_token
-    # 关键：Streamlit Cloud 的应用常被嵌在跨站 iframe 里，Chrome 会拦截
-    # 第三方 Cookie，`document.cookie` 写入会静默失败。为了不让用户卡在绑定页，
-    # 绑定成功后先同时写入 Cookie 与 URL 参数（链接模式），保证这一次跳转就能进入应用；
-    # 下次请求若发现 Cookie 确实生效，会自动清掉地址栏里的 Token。
+    # Key point: Streamlit Cloud apps are often embedded in cross-site iframes, and Chrome blocks
+    # third-party Cookies, so `document.cookie` writes fail silently. To avoid leaving the user stuck on the binding page,
+    # after a successful bind write both the Cookie and the URL parameter (link mode) so this redirect enters the app;
+    # if the next request finds the Cookie really took effect, it automatically clears the Token from the address bar.
     mode = cookie_manager.persist_token(result.device_token, mode=cookie_manager.MODE_BOTH)
     st.session_state.pop(NEW_OWNER_KEY, None)
 
-    # 这个 rerun 内界面不会再展示这里的结果（马上 rerun 进应用），
-    # 真正的“Cookie 是否被接受”会在下一次请求中由 cookie_is_verified() 判断。
-    st.success(f"绑定成功：{result.device_name}")
+    # The UI will not show this result again in this rerun (it immediately reruns into the app);
+    # whether the Cookie was really accepted is determined on the next request by cookie_is_verified().
+    st.success(f"Bound: {result.device_name}")
     if mode == cookie_manager.MODE_BOTH:
-        st.caption("如果浏览器不支持 Cookie，会自动使用地址栏里的链接凭证。")
+        st.caption("If the browser does not support Cookies, the link credential in the address bar will be used automatically.")
     st.rerun()
 
 
 # ---------------------------------------------------------------------------
-# 兜底：Cookie 未被接受
+# Fallback: Cookie was not accepted
 # ---------------------------------------------------------------------------
 def _render_pending_token_fallback() -> None:
     token = st.session_state.get(PENDING_TOKEN_KEY)
@@ -249,37 +249,37 @@ def _render_pending_token_fallback() -> None:
     notice = st.session_state.pop("_cookie_blocked_notice", None)
     if notice == "retry":
         st.warning(
-            "⚠️ 重新尝试后浏览器仍然拒绝了 Cookie。这通常是因为 Streamlit Cloud 的页面"
-            "运行在跨站 iframe 中，Chrome 拦截了第三方 Cookie 与存储。\n\n"
-            "已在当前地址栏放入凭证（链接模式），刷新仍有效；"
-            "不要再点「重新尝试 Cookie」，直接进入应用即可。"
+            "⚠️ The browser still rejected the Cookie after retrying. This is usually because the Streamlit Cloud page "
+            "runs in a cross-site iframe, and Chrome blocks third-party Cookies and storage.\n\n"
+            "A credential has been placed in the current address bar (link mode) and stays valid on refresh; "
+            "do not click 'Retry Cookie' again — just enter the app."
         )
     elif notice:
         st.warning(
-            "⚠️ 浏览器没有保存本次登录 Cookie（常见原因：Streamlit Cloud 的页面"
-            "运行在跨站 iframe 中，Chrome 会拦截第三方 Cookie）。\n\n"
-            "系统已自动改用链接模式，凭证就在当前地址栏里，刷新仍然有效。"
-            "如果你复制了网址，请勿分享给他人。"
+            "⚠️ The browser did not save the login Cookie (common cause: the Streamlit Cloud page "
+            "runs in a cross-site iframe, and Chrome blocks third-party Cookies).\n\n"
+            "The system has automatically switched to link mode; the credential is in the current address bar and stays valid on refresh. "
+            "If you copy the URL, do not share it with others."
         )
     else:
         st.warning(
-            "已绑定，但浏览器似乎没有接受 Cookie（隐私模式或 iframe 限制）。\n"
-            "可以改用「链接模式」：设备凭证会放在 URL 参数里，刷新仍有效，"
-            "但会出现在浏览器历史中，安全性低于 Cookie。"
+            "Bound, but the browser seems not to have accepted the Cookie (private mode or iframe restrictions).\n"
+            "You can switch to 'link mode': the device credential is placed in a URL parameter and stays valid on refresh, "
+            "but it appears in browser history, so it is less secure than a Cookie."
         )
     col1, col2 = st.columns(2)
-    if col1.button("改用链接模式", use_container_width=True):
+    if col1.button("Use link mode", use_container_width=True):
         cookie_manager.persist_token(token, mode=cookie_manager.MODE_BOTH)
         st.rerun()
-    if col2.button("重新尝试 Cookie", use_container_width=True):
+    if col2.button("Retry Cookie", use_container_width=True):
         cookie_manager.persist_token(token, mode=cookie_manager.MODE_COOKIE)
-        # 上一次“写入→回读”的结果会记在这里：若一直没有生效，明确告诉用户
+        # The previous "write → read back" result is recorded here: if it never took effect, tell the user clearly
         st.session_state["_retry_cookie"] = True
         st.rerun()
 
 
 # ---------------------------------------------------------------------------
-# 工具
+# Utilities
 # ---------------------------------------------------------------------------
 def _user_agent() -> str | None:
     try:
@@ -291,20 +291,20 @@ def _user_agent() -> str | None:
 def _guess_device_name() -> str:
     ua = (_user_agent() or "").lower()
     if not ua:
-        return "我的设备"
+        return "My device"
     if "iphone" in ua:
         return "iPhone"
     if "ipad" in ua:
         return "iPad"
     if "android" in ua:
-        return "Android 手机"
+        return "Android phone"
     if "windows" in ua:
-        return "Windows 电脑"
+        return "Windows PC"
     if "macintosh" in ua or "mac os" in ua:
         return "Mac"
     if "linux" in ua:
-        return "Linux 设备"
-    return "我的设备"
+        return "Linux device"
+    return "My device"
 
 
 __all__ = ["render_binding_gate", "NEW_OWNER_KEY", "PENDING_TOKEN_KEY"]

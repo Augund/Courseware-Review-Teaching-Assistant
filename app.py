@@ -1,11 +1,11 @@
-"""个人 AI 复习 Agent —— Streamlit 入口。
+"""Personal AI Study Review Agent — Streamlit entry point.
 
-这个文件刻意保持很薄：
-  1. 页面配置
-  2. 设备身份门禁（未绑定 → 只显示绑定页）
-  3. 交给 ui.chat 渲染主界面
+This file is intentionally kept thin:
+  1. Page configuration
+  2. Device identity gate (unbound → show only the binding page)
+  3. Hand off to ui.chat to render the main UI
 
-所有业务逻辑都在 services / agents / flows / database 里，方便测试与复用。
+All business logic lives in services / agents / flows / database for easy testing and reuse.
 """
 
 from __future__ import annotations
@@ -13,16 +13,16 @@ from __future__ import annotations
 import streamlit as st
 
 st.set_page_config(
-    page_title="AI 复习助教",
+    page_title="AI Study Assistant",
     page_icon="🎓",
     layout="centered",
     initial_sidebar_state="expanded",
 )
 
-from ui.chat import render_chat_page  # noqa: E402  (必须在 set_page_config 之后导入 UI)
+from ui.chat import render_chat_page  # noqa: E402  (UI must be imported after set_page_config)
 from ui.device_binding import render_binding_gate  # noqa: E402
 
-# 未绑定设备时，render_binding_gate 只渲染绑定界面并返回 None
+# When the device is unbound, render_binding_gate only renders the binding page and returns None
 ctx = render_binding_gate()
 if ctx is None:
     st.stop()

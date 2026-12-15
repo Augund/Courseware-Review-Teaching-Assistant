@@ -1,8 +1,8 @@
-"""owners 表的访问。
+"""Data access for the owners table.
 
-第一阶段只需要「确保 owner 行存在」与「按 owner_id 查询」，用于给
-其它表提供外键目标。第二阶段的 Owner Key 绑定会在这个模块上增量扩展，
-不会改动已有函数签名。
+Phase 1 only needs "ensure the owner row exists" and "query by owner_id", to provide a foreign-key
+target for other tables. Phase 2's Owner Key binding extends this module incrementally,
+without changing existing function signatures.
 """
 
 from __future__ import annotations
@@ -30,14 +30,14 @@ def _normalize_owner_id(owner_id: str) -> str:
 
 
 def get_owner(owner_id: str) -> dict[str, Any] | None:
-    """按业务主键 owner_id 查询 owner；不存在返回 None。"""
-    return fetch_one("owners", {"owner_id": _normalize_owner_id(owner_id)}, "查询 owner")
+    """Query an owner by business key owner_id; returns None if it does not exist."""
+    return fetch_one("owners", {"owner_id": _normalize_owner_id(owner_id)}, "query owner")
 
 
 def ensure_owner(owner_id: str) -> dict[str, Any]:
-    """幂等地保证 owner 存在，返回该行。
+    """Idempotently ensure the owner exists and return the row.
 
-    并发下两个请求可能同时插入：捕获唯一约束冲突后重新查询。
+    Under concurrency, two requests may insert at the same time: catch the unique constraint conflict and query again.
     """
     normalized = _normalize_owner_id(owner_id)
     existing = get_owner(normalized)
@@ -45,10 +45,10 @@ def ensure_owner(owner_id: str) -> dict[str, Any]:
         return existing
 
     try:
-        return insert_row("owners", {"owner_id": normalized}, "创建 owner")
+        return insert_row("owners", {"owner_id": normalized}, "create owner")
     except ConflictError:
         row = get_owner(normalized)
-        if row is None:  # pragma: no cover - 极端竞态
+        if row is None:  # pragma: no cover - extreme race
             raise
         return row
 

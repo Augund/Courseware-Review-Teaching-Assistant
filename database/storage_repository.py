@@ -1,16 +1,15 @@
-"""storage_reservations 表的访问 + 存储配额 RPC。
+"""Data access for the storage_reservations table + storage quota RPCs.
 
-职责边界：
-  * 本模块是唯一调用 `storage_reservations` 表与配额 RPC 的地方；
-  * 业务判断（能不能传、提示什么）在 services/storage_quota_service.py；
-  * 真实已用空间来自 `public.storage_usage_total()`，
-    它由 database/migrations/0004_storage_quota.sql 定义的 SECURITY DEFINER
-    函数在 storage.objects 上统计，**不是**本地记录推算。
+Responsibility boundaries:
+  * This module is the only place that calls the `storage_reservations` table and the quota RPCs;
+  * Business decisions (whether it can upload, what to tell the user) live in services/storage_quota_service.py;
+  * Real used space comes from `public.storage_usage_total()`, which is counted over storage.objects by a
+    SECURITY DEFINER function defined in database/migrations/0004_storage_quota.sql — **not** estimated from local records.
 
-并发保证：
-  * `reserve_storage_slot()` 在 PostgreSQL 事务级 advisory lock 下完成
-    「回收过期预留 → 读取真实已用 → 累加未落地预留 → 判断 → 写入预留」，
-    因此两个设备同时上传也不会同时占用同一份剩余容量。
+Concurrency guarantee:
+  * `reserve_storage_slot()` performs "reclaim expired reservations → read real used → add uncommitted reservations →
+    decide → write reservation" under a PostgreSQL transaction-level advisory lock,
+    so two devices uploading at the same time cannot both claim the same remaining capacity.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ RESERVATION_TABLE = "storage_reservations"
 
 RESERVATION_STATUSES = {"reserved", "committed", "released"}
 
-#: 迁移未执行时 PostgREST 返回的错误特征
+#: Error characteristics returned by PostgREST when the migration has not been run
 _MISSING_SCHEMA_MARKERS = (
     "does not exist",
     "could not find the function",
@@ -45,17 +44,17 @@ _MISSING_SCHEMA_MARKERS = (
 
 
 def is_missing_quota_schema(exc: Exception) -> bool:
-    """判断异常是否来自“0004 迁移还没执行”。"""
+    """Whether the exception comes from "the 0004 migration has not been run yet"."""
     message = str(exc).lower()
     return any(marker in message for marker in _MISSING_SCHEMA_MARKERS)
 
 
 class QuotaSchemaMissingError(RepositoryError):
-    """0004_storage_quota.sql 尚未执行。"""
+    """0004_storage_quota.sql has not been run yet."""
 
 
 # ---------------------------------------------------------------------------
-# 真实用量
+# Real usage
 # ---------------------------------------------------------------------------
 def _call_rpc(function: str, params: dict[str, Any], context: str) -> Any:
     client = get_supabase_client()
@@ -64,15 +63,15 @@ def _call_rpc(function: str, params: dict[str, Any], context: str) -> Any:
     except Exception as exc:  # noqa: BLE001
         if is_missing_quota_schema(exc):
             raise QuotaSchemaMissingError(
-                f"{context} 失败：{function}() 不存在。"
-                "请先在 Supabase SQL Editor 执行 database/migrations/0004_storage_quota.sql"
+                f"{context} failed: {function}() does not exist. "
+                "Please run database/migrations/0004_storage_quota.sql in the Supabase SQL Editor first"
             ) from exc
-        raise RepositoryError(f"{context} 失败：{exc}") from exc
+        raise RepositoryError(f"{context} failed: {exc}") from exc
     return getattr(response, "data", None)
 
 
 def _normalize_usage(data: Any) -> dict[str, int]:
-    """RPC 返回 0/1 行，统一成 {object_count, total_bytes}。"""
+    """The RPC returns 0/1 rows; normalize to {object_count, total_bytes}."""
     row: dict[str, Any] = {}
     if isinstance(data, list):
         row = data[0] if data else {}
@@ -91,29 +90,29 @@ def _normalize_usage(data: Any) -> dict[str, int]:
 
 
 def get_bucket_usage(bucket: str) -> dict[str, int]:
-    """整个桶的真实用量（对象数 + 字节数）。"""
+    """Real usage of the whole bucket (object count + bytes)."""
     bucket = require_text(bucket, "bucket", max_len=128)
     data = _call_rpc(
         "storage_usage_total",
         {"p_bucket": bucket},
-        f"统计桶 {bucket} 的用量",
+        f"count usage of bucket {bucket}",
     )
     return _normalize_usage(data)
 
 
 def get_prefix_usage(bucket: str, prefix: str) -> dict[str, int]:
-    """某个前缀（如 `{owner_id}/`）下的真实用量。"""
+    """Real usage under a prefix (e.g. `{owner_id}/`)."""
     bucket = require_text(bucket, "bucket", max_len=128)
     data = _call_rpc(
         "storage_usage_by_prefix",
         {"p_bucket": bucket, "p_prefix": prefix or ""},
-        f"统计桶 {bucket} 前缀 {prefix} 的用量",
+        f"count usage of bucket {bucket} prefix {prefix}",
     )
     return _normalize_usage(data)
 
 
 # ---------------------------------------------------------------------------
-# 容量预留
+# Capacity reservations
 # ---------------------------------------------------------------------------
 def reserve_slot(
     owner_id: str,
@@ -124,17 +123,17 @@ def reserve_slot(
     *,
     ttl_seconds: int = 900,
 ) -> dict[str, Any] | None:
-    """原子地预留一份容量。
+    """Atomically reserve a slice of capacity.
 
-    返回预留行 `{id, expires_at, ...}`；容量不足时返回 **None**（不是异常）。
+    Returns the reservation row `{id, expires_at, ...}`; returns **None** when capacity is insufficient (not an exception).
     """
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     bucket = require_text(bucket, "bucket", max_len=128)
     storage_path = require_text(storage_path, "storage_path", max_len=1024)
     if int(file_size) <= 0:
-        raise ValidationError("file_size 必须大于 0")
+        raise ValidationError("file_size must be greater than 0")
     if int(total_bytes) <= 0:
-        raise ValidationError("total_bytes 必须大于 0")
+        raise ValidationError("total_bytes must be greater than 0")
 
     data = _call_rpc(
         "reserve_storage_slot",
@@ -146,12 +145,12 @@ def reserve_slot(
             "p_total_bytes": int(total_bytes),
             "p_ttl_seconds": max(60, min(int(ttl_seconds), 3600)),
         },
-        "预留存储容量",
+        "reserve storage capacity",
     )
     row = _first_row(data)
     if not row or not row.get("reservation_id"):
         logger.info(
-            "容量预留被拒绝：owner=%s size=%d total=%d", owner_id, int(file_size), int(total_bytes)
+            "Capacity reservation rejected: owner=%s size=%d total=%d", owner_id, int(file_size), int(total_bytes)
         )
         return None
 
@@ -169,22 +168,22 @@ def _first_row(data: Any) -> dict[str, Any]:
 
 
 def commit_reservation(reservation_id: str, file_id: str | None = None) -> bool:
-    """标记预留已成功落地（幂等：已不是 reserved 时返回 False）。"""
+    """Mark the reservation as successfully committed (idempotent: returns False if no longer reserved)."""
     reservation_id = require_uuid(reservation_id, "reservation_id")
     params: dict[str, Any] = {"p_reservation_id": reservation_id}
     if file_id:
         params["p_file_id"] = require_uuid(file_id, "file_id")
-    data = _call_rpc("commit_storage_reservation", params, "提交容量预留")
+    data = _call_rpc("commit_storage_reservation", params, "commit capacity reservation")
     return bool(data)
 
 
 def release_reservation(reservation_id: str) -> bool:
-    """释放预留（幂等）。"""
+    """Release the reservation (idempotent)."""
     reservation_id = require_uuid(reservation_id, "reservation_id")
     data = _call_rpc(
         "release_storage_reservation",
         {"p_reservation_id": reservation_id},
-        "释放容量预留",
+        "release capacity reservation",
     )
     return bool(data)
 
@@ -195,7 +194,7 @@ def get_reservation(reservation_id: str, owner_id: str) -> dict[str, Any] | None
     rows = fetch_rows(
         RESERVATION_TABLE,
         {"id": reservation_id, "owner_id": owner_id},
-        "查询容量预留",
+        "query capacity reservation",
         limit=1,
     )
     return rows[0] if rows else None
@@ -211,12 +210,12 @@ def list_reservations(
     match: dict[str, Any] = {"owner_id": owner_id}
     if status is not None:
         if status not in RESERVATION_STATUSES:
-            raise ValidationError(f"status 不合法：{status!r}")
+            raise ValidationError(f"Invalid status: {status!r}")
         match["status"] = status
     return fetch_rows(
         RESERVATION_TABLE,
         match,
-        "列出容量预留",
+        "list capacity reservations",
         order_by="created_at",
         descending=True,
         limit=max(1, min(int(limit), 200)),
@@ -224,12 +223,12 @@ def list_reservations(
 
 
 def sum_active_reservations() -> int:
-    """全局（跨 Owner）仍有效的未落地预留字节数。
+    """Bytes held by valid uncommitted reservations globally (across Owners).
 
-    1 GB 是全局额度，所以这里不能用 owner 过滤；由 SQL 函数 `storage_reserved_total()`
-    在数据库内部汇总，避免把整张表拉到应用层。
+    The 1 GB is a global quota, so this cannot filter by owner; the SQL function `storage_reserved_total()`
+    aggregates inside the database, avoiding pulling the whole table into the application layer.
     """
-    data = _call_rpc("storage_reserved_total", {}, "统计未落地预留")
+    data = _call_rpc("storage_reserved_total", {}, "sum uncommitted reservations")
     if isinstance(data, list):
         data = data[0] if data else 0
     if isinstance(data, dict):
@@ -241,10 +240,10 @@ def sum_active_reservations() -> int:
 
 
 def delete_reservation(owner_id: str, reservation_id: str) -> bool:
-    """物理删除（仅测试清理使用）。
+    """Physically delete (for test cleanup only).
 
-    正常流程永远是「状态流转」而不是删除，保留记录便于排查。
-    过期预留由 `reserve_storage_slot()` 在每次调用时自动回收。
+    The normal flow is always a "state transition" rather than deletion, keeping records for troubleshooting.
+    Expired reservations are reclaimed automatically by `reserve_storage_slot()` on each call.
     """
     owner_id = require_text(owner_id, "owner_id", max_len=128)
     reservation_id = require_uuid(reservation_id, "reservation_id")
@@ -252,7 +251,7 @@ def delete_reservation(owner_id: str, reservation_id: str) -> bool:
         delete_rows(
             RESERVATION_TABLE,
             {"id": reservation_id, "owner_id": owner_id},
-            "删除容量预留",
+            "delete capacity reservation",
         )
         > 0
     )

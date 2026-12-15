@@ -1,13 +1,13 @@
-"""第三阶段 · 完整流程测试（真实 Supabase，假 LLM）。
+"""Phase 3 · Full flow test (real Supabase, fake LLM).
 
-运行：python -m tests.test_review_flow
+Run: python -m tests.test_review_flow
 
-覆盖：
-  测试 2  大纲能保存到 Supabase
-  测试 4  题目能保存到数据库
-  测试 5  标准答案不出现在公开数据中
-  测试 6  用户答案能保存
-  测试 12 完整批改结果能保存
+Coverage:
+  Test 2  The outline is saved to Supabase
+  Test 4  Questions are saved to the database
+  Test 5  Standard answers do not appear in public data
+  Test 6  User answers are saved
+  Test 12 The full grading result is saved
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ DEMO_FILENAME = "demo-course.md"
 
 
 def main() -> int:
-    h = Harness("第三阶段 · 完整流程（数据库）")
+    h = Harness("Phase 3 · Full flow (database)")
     if not require_stage3_schema():
         return 2
 
@@ -42,21 +42,21 @@ def main() -> int:
 
     try:
         # ------------------------------------------------------------------
-        h.section("[准备] 身份、会话、课件上传")
-        ctx, owner_id = h.check("创建测试 Owner 与设备", _make_ctx)
+        h.section("[Setup] Identity, session, courseware upload")
+        ctx, owner_id = h.check("Create test Owner and device", _make_ctx)
         if ctx is None:
             return h.summary()
 
         session = h.check(
-            "创建复习会话",
-            lambda: chat_repository.create_session(owner_id, title="[TEST] 第三阶段流程"),
+            "Create study session",
+            lambda: chat_repository.create_session(owner_id, title="[TEST] Phase 3 flow"),
         )
         if session is None:
             return h.summary()
 
         storage = get_storage()
         upload = h.check(
-            "上传示例课件到私有桶",
+            "Upload sample courseware to the private bucket",
             lambda: storage.upload_file(
                 owner_id=owner_id,
                 session_id=session["id"],
@@ -69,7 +69,7 @@ def main() -> int:
         uploaded_path = upload["storage_path"]
 
         file_row = h.check(
-            "写入课件元数据",
+            "Write courseware metadata",
             lambda: file_repository.create_file_record(
                 owner_id,
                 upload["original_filename"],
@@ -85,73 +85,73 @@ def main() -> int:
         service = make_service()
 
         # ------------------------------------------------------------------
-        h.section("[Stage 0] 创建复习")
-        state = h.check("start() 创建复习记录", lambda: service.start(ctx, session["id"]))
+        h.section("[Stage 0] Create review")
+        state = h.check("start() creates a review record", lambda: service.start(ctx, session["id"]))
         if state is None:
             return h.summary()
-        h.assert_that("初始阶段为 idle", lambda: _eq(state.current_stage, ReviewStage.IDLE))
-        h.assert_that("review_id 已生成", lambda: _truthy(state.review_id))
+        h.assert_that("Initial stage is idle", lambda: _eq(state.current_stage, ReviewStage.IDLE))
+        h.assert_that("review_id is generated", lambda: _truthy(state.review_id))
 
         # ------------------------------------------------------------------
-        h.section("[Stage 1] 读取课件")
+        h.section("[Stage 1] Read courseware")
         state = h.check(
-            "attach_file() 从 Storage 下载并抽取文本",
+            "attach_file() downloads from Storage and extracts text",
             lambda: service.attach_file(ctx, state, file_row["id"]),
         )
         if state is None:
             return h.summary()
-        h.assert_that("文本已抽取", lambda: _gt(len(state.extracted_text), 50))
-        h.assert_that("阶段推进到 outline", lambda: _eq(state.current_stage, ReviewStage.OUTLINE))
+        h.assert_that("Text is extracted", lambda: _gt(len(state.extracted_text), 50))
+        h.assert_that("Stage advances to outline", lambda: _eq(state.current_stage, ReviewStage.OUTLINE))
 
         db_file = file_repository.get_file_metadata(file_row["id"], owner_id)
         h.assert_that(
-            "抽取文本已回写到 uploaded_files.extracted_text",
+            "Extracted text is written back to uploaded_files.extracted_text",
             lambda: _gt(len((db_file or {}).get("extracted_text") or ""), 50),
         )
 
         # ------------------------------------------------------------------
-        h.section("[Stage 2] 生成并保存大纲（测试 2）")
+        h.section("[Stage 2] Generate and save outline (Test 2)")
         h.expect(
-            "阶段不对时拒绝出题",
+            "Rejects generation in the wrong stage",
             lambda: service.generate_exam(ctx, state),
             StageError,
         )
 
-        state = h.check("generate_outline() 生成大纲", lambda: service.generate_outline(ctx, state))
+        state = h.check("generate_outline() generates an outline", lambda: service.generate_outline(ctx, state))
         if state is None:
             return h.summary()
         h.assert_that(
-            "阶段进入等待确认",
+            "Stage enters awaiting confirmation",
             lambda: _eq(state.current_stage, ReviewStage.AWAITING_OUTLINE_CONFIRM),
         )
 
         row = review_repository.get_review_record(owner_id, review_id=state.review_id)
         h.assert_that(
-            "大纲已写入数据库",
+            "Outline is written to the database",
             lambda: _gt(len((row or {}).get("course_outline") or {}), 0),
         )
         h.assert_that(
-            "数据库阶段字段同步",
+            "Database stage field is synchronized",
             lambda: _eq((row or {}).get("current_stage"), "awaiting_outline_confirm"),
         )
 
         state = h.check(
-            "confirm_outline() 确认大纲",
+            "confirm_outline() confirms the outline",
             lambda: service.confirm_outline(ctx, state, confirmed=True),
         )
         if state is None:
             return h.summary()
-        h.assert_that("阶段进入 exam", lambda: _eq(state.current_stage, ReviewStage.EXAM))
+        h.assert_that("Stage enters exam", lambda: _eq(state.current_stage, ReviewStage.EXAM))
 
         # ------------------------------------------------------------------
-        h.section("[Stage 3] 出题并保存（测试 4/5）")
-        state = h.check("generate_exam() 生成试卷", lambda: service.generate_exam(ctx, state))
+        h.section("[Stage 3] Generate and save exam (Tests 4/5)")
+        state = h.check("generate_exam() generates an exam", lambda: service.generate_exam(ctx, state))
         if state is None:
             return h.summary()
 
-        h.assert_that("默认 5 道题", lambda: _eq(len(state.exam_questions), 5))
+        h.assert_that("Defaults to 5 questions", lambda: _eq(len(state.exam_questions), 5))
         h.assert_that(
-            "阶段进入等待作答", lambda: _eq(state.current_stage, ReviewStage.AWAITING_ANSWERS)
+            "Stage enters awaiting answers", lambda: _eq(state.current_stage, ReviewStage.AWAITING_ANSWERS)
         )
 
         row = review_repository.get_review_record(owner_id, review_id=state.review_id)
@@ -160,108 +160,108 @@ def main() -> int:
         internal_data = row.get("internal_exam_data") or {}
 
         h.assert_that(
-            "公开试卷已入库且含 5 题",
+            "Public exam is persisted with 5 questions",
             lambda: _eq(len(public_data.get("questions") or []), 5),
         )
         h.assert_that(
-            "内部试卷已入库且含 5 题",
+            "Internal exam is persisted with 5 questions",
             lambda: _eq(len(internal_data.get("questions") or []), 5),
         )
         h.assert_that(
-            "公开试卷不含 standard_answer",
+            "Public exam contains no standard_answer",
             lambda: _not_in("standard_answer", _dumps(public_data)),
         )
         h.assert_that(
-            "公开试卷不含 grading_rubric",
+            "Public exam contains no grading_rubric",
             lambda: _not_in("grading_rubric", _dumps(public_data)),
         )
         h.assert_that(
-            "内部试卷每题都有 standard_answer",
+            "Every internal question has a standard_answer",
             lambda: _all_true(
                 bool(q.get("standard_answer")) for q in internal_data.get("questions", [])
             ),
         )
         h.assert_that(
-            "exam_questions 列同步为 5 题",
+            "exam_questions column is synced to 5 questions",
             lambda: _eq(len(row.get("exam_questions") or []), 5),
         )
 
         api_payload = to_public_exam(state)
         h.assert_that(
-            "对外导出接口不含答案",
+            "Public export does not contain answers",
             lambda: _not_in("standard_answer", _dumps(api_payload)),
         )
 
         # ------------------------------------------------------------------
-        h.section("[Stage 4] 提交答案（测试 6）")
+        h.section("[Stage 4] Submit answers (Test 6)")
         h.expect(
-            "提交不存在的题号被拒绝",
+            "Submitting a non-existent question id is rejected",
             lambda: service.submit_answers(ctx, state, {"q999": "x"}),
             Exception,
         )
         state = h.check(
-            "submit_answers() 保存答案",
+            "submit_answers() saves answers",
             lambda: service.submit_answers(ctx, state, SAMPLE_ANSWERS),
         )
         if state is None:
             return h.summary()
-        h.assert_that("阶段进入 grading", lambda: _eq(state.current_stage, ReviewStage.GRADING))
+        h.assert_that("Stage enters grading", lambda: _eq(state.current_stage, ReviewStage.GRADING))
 
         row = review_repository.get_review_record(owner_id, review_id=state.review_id) or {}
         h.assert_that(
-            "答案已入库",
+            "Answers are persisted",
             lambda: _eq(len(row.get("user_answers") or {}), 5),
         )
 
         # ------------------------------------------------------------------
-        h.section("[Stage 5] 批改并保存（测试 12）")
-        state = h.check("grade() 批改", lambda: service.grade(ctx, state))
+        h.section("[Stage 5] Grade and save (Test 12)")
+        state = h.check("grade() grades the exam", lambda: service.grade(ctx, state))
         if state is None:
             return h.summary()
 
         report = state.grading_results
-        h.assert_that("批改结果存在", lambda: _truthy(report))
-        h.assert_that("原始总分 50", lambda: _eq(report.raw_total, 50.0))
-        h.assert_that("百分制 72 分", lambda: _eq(report.percent_score, 72.0))
+        h.assert_that("Grading result exists", lambda: _truthy(report))
+        h.assert_that("Raw total is 50", lambda: _eq(report.raw_total, 50.0))
+        h.assert_that("Percent score is 72", lambda: _eq(report.percent_score, 72.0))
 
         row = review_repository.get_review_record(owner_id, review_id=state.review_id) or {}
         h.assert_that(
-            "percent_score 已入库",
+            "percent_score is persisted",
             lambda: _eq(float(row.get("percent_score") or 0), 72.0),
         )
         h.assert_that(
-            "逐题批改结果已入库",
+            "Per-question grading results are persisted",
             lambda: _eq(len(row.get("grading_results") or []), 5),
         )
         h.assert_that(
-            "薄弱知识点已入库",
+            "Weak knowledge points are persisted",
             lambda: _gt(len(row.get("weak_knowledge_points") or []), 0),
         )
 
         # ------------------------------------------------------------------
-        h.section("[Stage 6] 复习建议")
-        state = h.check("recommend() 生成建议", lambda: service.recommend(ctx, state))
+        h.section("[Stage 6] Study recommendations")
+        state = h.check("recommend() generates recommendations", lambda: service.recommend(ctx, state))
         if state is None:
             return h.summary()
-        h.assert_that("阶段完成", lambda: _eq(state.current_stage, ReviewStage.COMPLETED))
-        h.assert_that("建议非空", lambda: _gt(len(state.recommendations), 0))
+        h.assert_that("Stage is completed", lambda: _eq(state.current_stage, ReviewStage.COMPLETED))
+        h.assert_that("Recommendations are non-empty", lambda: _gt(len(state.recommendations), 0))
 
         row = review_repository.get_review_record(owner_id, review_id=state.review_id) or {}
         h.assert_that(
-            "建议已入库",
+            "Recommendations are persisted",
             lambda: _gt(len(row.get("recommendations") or []), 0),
         )
         h.assert_that(
-            "status 变为 completed",
+            "status becomes completed",
             lambda: _eq(row.get("status"), "completed"),
         )
 
     finally:
-        h.section("[清理]")
+        h.section("[Cleanup]")
         if uploaded_path:
-            h.check("删除 Storage 对象", lambda: _delete_object(uploaded_path))
+            h.check("Delete Storage object", lambda: _delete_object(uploaded_path))
         if owner_id:
-            h.check("清理测试数据", lambda: _cleanup(owner_id))
+            h.check("Clean up test data", lambda: _cleanup(owner_id))
 
     return h.summary()
 
@@ -280,7 +280,7 @@ def _delete_object(storage_path: str) -> None:
 
 def _cleanup(owner_id: str) -> None:
     cleanup_owner(owner_id)
-    assert owner_manager.get_owner(owner_id) is None, "owner 未被清理"
+    assert owner_manager.get_owner(owner_id) is None, "owner was not cleaned up"
 
 
 def _dumps(value) -> str:
@@ -290,23 +290,23 @@ def _dumps(value) -> str:
 
 
 def _eq(actual, expected) -> None:
-    assert actual == expected, f"期望 {expected!r}，实际 {actual!r}"
+    assert actual == expected, f"Expected {expected!r}, got {actual!r}"
 
 
 def _gt(actual, expected) -> None:
-    assert actual > expected, f"期望 > {expected}，实际 {actual}"
+    assert actual > expected, f"Expected > {expected}, got {actual}"
 
 
 def _truthy(value) -> None:
-    assert value, f"期望非空，实际 {value!r}"
+    assert value, f"Expected a truthy value, got {value!r}"
 
 
 def _not_in(needle: str, haystack: str) -> None:
-    assert needle not in haystack, f"不该出现 {needle!r}"
+    assert needle not in haystack, f"{needle!r} should not appear"
 
 
 def _all_true(values) -> None:
-    assert all(values), f"存在 False：{values}"
+    assert all(values), f"Contains False: {values}"
 
 
 if __name__ == "__main__":

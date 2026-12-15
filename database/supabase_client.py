@@ -1,13 +1,13 @@
-"""Supabase 客户端与通用数据访问原语。
+"""Supabase client and generic data-access primitives.
 
-本模块只做三件事：
-  1. 持有全局唯一的 Supabase Client（避免每次请求新建连接）。
-  2. 把所有 postgrest / storage3 异常翻译成统一的业务异常。
-  3. 提供 insert / update / fetch / delete 的薄封装。
+This module does only three things:
+  1. Hold the single global Supabase Client (avoiding a new connection per request).
+  2. Translate all postgrest / storage3 exceptions into unified business exceptions.
+  3. Provide thin wrappers for insert / update / fetch / delete.
 
-注意：本模块使用服务端 Secret Key（service_role），它拥有 BYPASSRLS，
-也就是说数据库层的 RLS 拦不住它。因此「只返回当前 owner 的数据」这件事
-必须由每个 repository 函数显式带 owner_id 过滤来实现。
+Note: this module uses the server-side Secret Key (service_role), which has BYPASSRLS,
+so database-level RLS cannot stop it. Therefore "return only the current owner's data" must be
+implemented by each repository function explicitly filtering on owner_id.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from config.settings import get_settings
 
-try:  # postgrest 是 supabase 的依赖，正常都在
+try:  # postgrest is a dependency of supabase and is normally present
     from postgrest.exceptions import APIError
 except Exception:  # pragma: no cover
     class APIError(Exception):  # type: ignore[no-redef]
@@ -31,41 +31,41 @@ except Exception:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# 异常体系
+# Exception hierarchy
 # ---------------------------------------------------------------------------
 class RepositoryError(RuntimeError):
-    """数据访问失败的基类。"""
+    """Base class for data-access failures."""
 
 
 class NotFoundError(RepositoryError):
-    """期望的记录不存在，或不属于当前 owner。"""
+    """The expected record does not exist or does not belong to the current owner."""
 
 
 class ConflictError(RepositoryError):
-    """唯一约束冲突等。"""
+    """Unique constraint conflict, etc."""
 
 
 class ValidationError(RepositoryError):
-    """入参不合法（在发请求前就拦下）。"""
+    """Invalid argument (rejected before sending the request)."""
 
 
 # ---------------------------------------------------------------------------
-# 客户端
+# Client
 # ---------------------------------------------------------------------------
 _client = None
 
 
 def get_supabase_client():
-    """返回进程内共享的 Supabase 客户端（惰性创建）。"""
+    """Return the process-wide shared Supabase client (lazily created)."""
     global _client
     if _client is None:
         settings = get_settings()
         settings.assert_ready()
-        from supabase import create_client  # 延迟导入，便于给出友好报错
+        from supabase import create_client  # Deferred import for friendlier errors
 
         _client = create_client(settings.supabase_url, settings.supabase_key)
         logger.info(
-            "Supabase 客户端已创建：url=%s bucket=%s key_role=%s",
+            "Supabase client created: url=%s bucket=%s key_role=%s",
             settings.supabase_url,
             settings.bucket,
             settings.key_role,
@@ -74,13 +74,13 @@ def get_supabase_client():
 
 
 def reset_client() -> None:
-    """丢弃单例（测试或切换项目时使用）。"""
+    """Discard the singleton (used in tests or when switching projects)."""
     global _client
     _client = None
 
 
 # ---------------------------------------------------------------------------
-# 异常翻译
+# Exception translation
 # ---------------------------------------------------------------------------
 def _translate(exc: Exception, context: str) -> RepositoryError:
     code = str(getattr(exc, "code", "") or "")
@@ -89,31 +89,31 @@ def _translate(exc: Exception, context: str) -> RepositoryError:
     combined = f"{message} {details}".lower()
 
     if code == "23505" or "duplicate key" in combined:
-        return ConflictError(f"{context} 失败：记录已存在（唯一约束冲突）。{message}")
+        return ConflictError(f"{context} failed: the record already exists (unique constraint conflict). {message}")
     if code == "23503" or "violates foreign key" in combined:
-        return RepositoryError(f"{context} 失败：外键约束不满足（owner/session/file 不存在）。{message}")
+        return RepositoryError(f"{context} failed: foreign key constraint not satisfied (owner/session/file does not exist). {message}")
     if code == "23514" or "violates check constraint" in combined:
-        return ValidationError(f"{context} 失败：字段取值不合法。{message}")
+        return ValidationError(f"{context} failed: invalid field value. {message}")
     if code == "42P01" or ("does not exist" in combined and "relation" in combined):
         return RepositoryError(
-            f"{context} 失败：表不存在。请先在 Supabase SQL Editor 执行 database/schema.sql。{message}"
+            f"{context} failed: the table does not exist. Please run database/schema.sql in the Supabase SQL Editor first. {message}"
         )
     if code == "42501" or "row-level security" in combined or "permission denied" in combined:
         return RepositoryError(
-            f"{context} 失败：权限不足。当前密钥可能不是 service_role，"
-            f"或 anon 权限已被回收。请检查 SUPABASE_KEY。{message}"
+            f"{context} failed: insufficient permission. The current key may not be service_role, "
+            f"or anon privileges have been revoked. Please check SUPABASE_KEY. {message}"
         )
-    return RepositoryError(f"{context} 失败：{message}")
+    return RepositoryError(f"{context} failed: {message}")
 
 
 def _execute(builder: Any, context: str) -> list[dict[str, Any]]:
-    """执行一个 postgrest builder，统一处理异常并归一化返回值。"""
+    """Execute a postgrest builder, translating exceptions and normalizing the return value."""
     try:
         response = builder.execute()
     except APIError as exc:
         raise _translate(exc, context) from exc
-    except Exception as exc:  # 网络错误、JSON 解析错误等
-        raise RepositoryError(f"{context} 失败：{exc}") from exc
+    except Exception as exc:  # network errors, JSON parse errors, etc.
+        raise RepositoryError(f"{context} failed: {exc}") from exc
 
     data = getattr(response, "data", None)
     if data is None:
@@ -124,42 +124,42 @@ def _execute(builder: Any, context: str) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# 入参校验
+# Argument validation
 # ---------------------------------------------------------------------------
 def require_text(value: Any, field_name: str, *, min_len: int = 1, max_len: int = 100_000) -> str:
     if not isinstance(value, str):
-        raise ValidationError(f"{field_name} 必须是字符串，收到 {type(value).__name__}")
+        raise ValidationError(f"{field_name} must be a string; got {type(value).__name__}")
     text = value.strip()
     if len(text) < min_len:
-        raise ValidationError(f"{field_name} 不能为空")
+        raise ValidationError(f"{field_name} must not be empty")
     if len(text) > max_len:
-        raise ValidationError(f"{field_name} 超长（{len(text)} > {max_len}）")
+        raise ValidationError(f"{field_name} is too long ({len(text)} > {max_len})")
     return text
 
 
 def require_uuid(value: Any, field_name: str) -> str:
     if value is None:
-        raise ValidationError(f"{field_name} 不能为空")
+        raise ValidationError(f"{field_name} must not be empty")
     try:
         return str(uuid.UUID(str(value)))
     except (ValueError, AttributeError, TypeError) as exc:
-        raise ValidationError(f"{field_name} 不是合法 UUID：{value!r}") from exc
+        raise ValidationError(f"{field_name} is not a valid UUID: {value!r}") from exc
 
 
 def utc_now_iso() -> str:
-    """当前 UTC 时间的 ISO 8601 字符串。
+    """The current UTC time as an ISO 8601 string.
 
-    为什么不用 "now()"：PostgREST 的请求体是 JSON 值，不会执行 SQL 函数，
-    直接把字符串 "now()" 写进 timestamptz 列会报类型错误。
+    Why not "now()": PostgREST request bodies are JSON values and do not execute SQL functions;
+    writing the string "now()" into a timestamptz column directly would raise a type error.
     """
     return datetime.now(timezone.utc).isoformat()
 
 
 # ---------------------------------------------------------------------------
-# 通用 CRUD 原语
+# Generic CRUD primitives
 # ---------------------------------------------------------------------------
 def get_table(name: str):
-    """取一个表 builder。表名只允许来自本包的常量。"""
+    """Get a table builder. Table names must come from constants in this package."""
     return get_supabase_client().table(name)
 
 
@@ -207,18 +207,18 @@ def insert_row(
     *,
     id_field: str = "id",
 ) -> dict[str, Any]:
-    """插入一行并回读。
+    """Insert a row and read it back.
 
-    主键在客户端生成，这样即使 postgrest 配置成不返回 representation，
-    也能稳定地按 id 回读刚写入的行。
+    The primary key is generated client-side so that even if postgrest is configured not to return a
+    representation, the newly written row can still be reliably read back by id.
     """
     data = dict(payload)
     data.setdefault(id_field, str(uuid.uuid4()))
     _execute(get_table(table).insert(data), context)
 
-    row = fetch_one(table, {id_field: data[id_field]}, f"{context}（回读）")
+    row = fetch_one(table, {id_field: data[id_field]}, f"{context} (read-back)")
     if row is None:
-        raise RepositoryError(f"{context} 失败：写入后回读不到记录 id={data[id_field]}")
+        raise RepositoryError(f"{context} failed: could not read back the record after writing, id={data[id_field]}")
     return row
 
 
@@ -229,27 +229,27 @@ def update_rows(
     context: str,
 ) -> list[dict[str, Any]]:
     if not match:
-        raise ValidationError(f"{context} 拒绝执行：必须提供至少一个过滤条件")
+        raise ValidationError(f"{context} refused: at least one filter condition is required")
     if not payload:
-        raise ValidationError(f"{context} 拒绝执行：没有要更新的字段")
+        raise ValidationError(f"{context} refused: there are no fields to update")
 
     builder = get_table(table).update(dict(payload))
     for key, value in match.items():
         builder = builder.eq(key, value)
     _execute(builder, context)
-    return fetch_rows(table, match, f"{context}（回读）")
+    return fetch_rows(table, match, f"{context} (read-back)")
 
 
 def delete_rows(table: str, match: Mapping[str, Any], context: str) -> int:
-    """删除匹配行，返回实际影响行数。
+    """Delete matching rows and return the actual affected row count.
 
-    先读后删：既能让返回值可靠（postgrest 在某些配置下不返回被删行），
-    也顺带保证过滤条件真的命中了当前 owner 的数据。
+    Read first, then delete: this makes the return value reliable (postgrest does not return deleted rows
+    under some configurations) and also ensures the filter really matched the current owner's data.
     """
     if not match:
-        raise ValidationError(f"{context} 拒绝执行：禁止无过滤条件删除")
+        raise ValidationError(f"{context} refused: deletion without a filter condition is forbidden")
 
-    existing = fetch_rows(table, match, f"{context}（删除前核对）")
+    existing = fetch_rows(table, match, f"{context} (pre-delete check)")
     if not existing:
         return 0
 
@@ -258,7 +258,7 @@ def delete_rows(table: str, match: Mapping[str, Any], context: str) -> int:
         builder = builder.eq(key, value)
     _execute(builder, context)
 
-    remaining = fetch_rows(table, match, f"{context}（删除后核对）")
+    remaining = fetch_rows(table, match, f"{context} (post-delete check)")
     return len(existing) - len(remaining)
 
 
@@ -267,17 +267,17 @@ def whitelist_fields(
     allowed: Iterable[str],
     context: str,
 ) -> dict[str, Any]:
-    """只保留允许更新的字段，防止调用方误传 owner_id / id 改坏数据。"""
+    """Keep only updatable fields, preventing callers from corrupting data by passing owner_id / id."""
     allowed_set = set(allowed)
     unknown = set(payload) - allowed_set
     if unknown:
         raise ValidationError(
-            f"{context} 收到不可更新的字段：{', '.join(sorted(unknown))}；"
-            f"允许的字段：{', '.join(sorted(allowed_set))}"
+            f"{context} received non-updatable fields: {', '.join(sorted(unknown))}; "
+            f"allowed fields: {', '.join(sorted(allowed_set))}"
         )
     return dict(payload)
 
 
 def ensure_sequence_non_empty(values: Sequence[Any], field_name: str) -> None:
     if not values:
-        raise ValidationError(f"{field_name} 不能为空")
+        raise ValidationError(f"{field_name} must not be empty")

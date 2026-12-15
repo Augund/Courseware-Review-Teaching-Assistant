@@ -1,12 +1,12 @@
-"""复习建议生成（Stage 6）。
+"""Study recommendation generation (Stage 6).
 
-刻意做成**确定性规则**而非再来一次 LLM 调用：
-  * 建议必须可复现，便于测试与解释；
-  * 避免为"总结建议"再付一次 token；
-  * 与薄弱点强绑定，不会出现"建议复习 X"但 X 根本没考的情况。
+Deliberately implemented as **deterministic rules** rather than another LLM call:
+  * Recommendations must be reproducible, for testing and explainability;
+  * Avoids paying another token cost just to "summarize recommendations";
+  * Tightly tied to weak points, so it never recommends studying X when X was never tested.
 
-如果将来想接入模型润色，只需在 `build_recommendations` 外面套一层即可，
-不影响本模块的契约。
+If model-polished wording is wanted later, just wrap `build_recommendations`;
+this module's contract stays the same.
 """
 
 from __future__ import annotations
@@ -15,9 +15,9 @@ from models.grading_models import StudyRecommendation, WeakPoint
 from models.outline_models import CourseOutline
 
 _PRIORITY_BY_MASTERY = [
-    (0.0, 1, "完全没掌握，优先从头重看该知识点的定义与例题。"),
-    (0.3, 2, "基础理解有缺口，建议重读定义并做 2-3 道同类基础题。"),
-    (0.5, 3, "理解基本到位但细节易错，建议整理易错点后做变式练习。"),
+    (0.0, 1, "Not mastered at all — prioritize re-reading this knowledge point's definitions and worked examples from the start."),
+    (0.3, 2, "There are gaps in basic understanding — re-read the definitions and do 2-3 similar basic questions."),
+    (0.5, 3, "Understanding is basically there but details are error-prone — organize common mistakes, then do variation practice."),
 ]
 
 
@@ -27,12 +27,12 @@ def build_recommendations(
     *,
     limit: int = 5,
 ) -> list[StudyRecommendation]:
-    """根据薄弱知识点生成按优先级排序的复习建议。"""
+    """Generate priority-sorted study recommendations based on weak knowledge points."""
     if not weak_points:
         return [
             StudyRecommendation(
-                knowledge_point="全部知识点",
-                advice="本次测验没有明显薄弱点，建议隔 2-3 天再做一次变式题巩固记忆。",
+                knowledge_point="All knowledge points",
+                advice="This quiz has no obvious weak points. Try variation questions again in 2-3 days to reinforce memory.",
                 priority=4,
             )
         ]
@@ -60,7 +60,7 @@ def _advice_for(weak: WeakPoint) -> tuple[int, str]:
             priority = level
             template_advice = text
     detail = (
-        f"该知识点得分率 {mastery * 100:.0f}%（丢 {weak.lost_marks:g} 分）。"
+        f"This knowledge point's score ratio is {mastery * 100:.0f}% ({weak.lost_marks:g} points lost). "
         + template_advice
     )
     return priority, detail

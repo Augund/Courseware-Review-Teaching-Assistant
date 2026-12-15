@@ -1,16 +1,16 @@
-"""CrewAI Flow：复习全流程的状态机。
+"""CrewAI Flow: state machine for the full review flow.
 
-设计要点（为什么不是一次 kickoff 跑到底）：
-  第三阶段有两次必须等待真人的停顿——确认大纲、提交答案。Streamlit 每次
-  交互都是一次新的脚本执行，不可能让一个 Python 调用挂在那里等。所以：
+Design notes (why not a single kickoff to the end):
+  Phase 3 has two pauses that must wait for a human — confirming the outline and submitting answers.
+  Each Streamlit interaction is a new script run, so a Python call cannot just sit and wait. Therefore:
 
-  * Flow 每次 kickoff **只推进一个阶段**；
-  * 阶段、输入、产物全部由 ReviewService 落到 Supabase；
-  * 下一次请求用 review_id 重新构造 Flow，从 current_stage 继续。
+  * Each Flow kickoff **advances exactly one stage**;
+  * Stages, inputs, and artifacts are all persisted to Supabase by ReviewService;
+  * The next request rebuilds the Flow with the review_id and continues from current_stage.
 
-状态恢复有两条路，互为备份：
-  1. ReviewService.load() 读 review_records.flow_state（权威，业务查询也用它）；
-  2. SupabaseFlowPersistence 按 flow_uuid 读 flow_states（CrewAI 侧快照）。
+State recovery has two paths that back each other up:
+  1. ReviewService.load() reads review_records.flow_state (authoritative; business queries use it too);
+  2. SupabaseFlowPersistence reads flow_states by flow_uuid (CrewAI-side snapshot).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import Any
 
 from agents.crewai_runtime import prepare_environment
 
-# 必须在导入 crewai 之前准备好数据目录与控制台编码
+# The data directory and console encoding must be prepared before importing crewai
 prepare_environment()
 
 from crewai.flow.flow import Flow, listen, router, start  # noqa: E402
@@ -34,7 +34,7 @@ from services.review_service import ReviewService  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-#: 需要等待用户输入的阶段（advance 到这里就停）
+#: Stages that wait for user input (advance stops here)
 WAITING_STAGES = {
     ReviewStage.AWAITING_OUTLINE_CONFIRM,
     ReviewStage.AWAITING_ANSWERS,
@@ -45,10 +45,10 @@ WAITING_STAGES = {
 
 @persist()
 class ReviewFlow(Flow[ReviewFlowState]):
-    """一次复习的流程状态机。
+    """The state machine for one review flow.
 
-    依赖通过字段注入（service / ctx / review_id），不读全局状态，
-    因此在测试里可以塞入假 Agent，完全不产生 API 调用。
+    Dependencies are injected as fields (service / ctx / review_id) and no global state is read,
+    so tests can inject fake Agents with no API calls at all.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")
@@ -57,7 +57,7 @@ class ReviewFlow(Flow[ReviewFlowState]):
     ctx: Any = None
     review_id: str = ""
 
-    #: 本次 kickoff 携带的输入（由 run_stage 注入）
+    #: Inputs carried by this kickoff (injected by run_stage)
     pending_file_id: str | None = None
     pending_confirm: bool = False
     pending_settings: Any = None
@@ -66,40 +66,40 @@ class ReviewFlow(Flow[ReviewFlowState]):
     # ------------------------------------------------------------------
     @start()
     def load(self) -> str:
-        """从 Supabase 恢复状态，并决定本次要推进哪个阶段。"""
+        """Restore state from Supabase and decide which stage to advance this time."""
         if self.service is None or self.ctx is None or not self.review_id:
-            raise RuntimeError("ReviewFlow 缺少 service / ctx / review_id")
+            raise RuntimeError("ReviewFlow is missing service / ctx / review_id")
 
         loaded: ReviewFlowState = self.service.load(self.ctx, self.review_id)
-        # 逐字段复制，保留 CrewAI 自己维护的 state.id
+        # Copy field by field, preserving the state.id maintained by CrewAI itself
         for field_name in ReviewFlowState.model_fields:
             setattr(self.state, field_name, getattr(loaded, field_name))
 
-        # 让 flow state 的 id 与 review_id 对齐，flow_states 表因此可按复习恢复
+        # Align the flow state's id with review_id so flow_states can be recovered per review
         try:
             self.state.id = self.review_id  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001 - Flow 内部字段不可写时忽略
+        except Exception:  # noqa: BLE001 - ignore when Flow's internal field is not writable
             pass
 
-        logger.info("Flow 载入状态：review=%s stage=%s", self.review_id, self.state.current_stage.value)
+        logger.info("Flow state loaded: review=%s stage=%s", self.review_id, self.state.current_stage.value)
         return self.state.current_stage.value
 
     # ------------------------------------------------------------------
     @router(load)
     def route(self) -> str:
-        """按当前阶段路由到对应的处理节点。"""
+        """Route to the handler node for the current stage."""
         return self.state.current_stage.value
 
-    # -- Stage 1：读取课件 ---------------------------------------------
+    # -- Stage 1: read courseware ---------------------------------------
     @listen(ReviewStage.IDLE.value)
     def stage_read_file(self) -> str:
         if not self.pending_file_id:
-            logger.info("阶段 idle：等待上传课件")
+            logger.info("Stage idle: waiting for courseware upload")
             return self.state.current_stage.value
         self.service.attach_file(self.ctx, self.state, self.pending_file_id)
         return self.state.current_stage.value
 
-    # -- Stage 2：生成大纲 ---------------------------------------------
+    # -- Stage 2: generate outline --------------------------------------
     @listen(ReviewStage.OUTLINE.value)
     def stage_outline(self) -> str:
         self.service.generate_outline(self.ctx, self.state)
@@ -108,12 +108,12 @@ class ReviewFlow(Flow[ReviewFlowState]):
     @listen(ReviewStage.AWAITING_OUTLINE_CONFIRM.value)
     def stage_wait_outline(self) -> str:
         if not self.pending_confirm:
-            logger.info("阶段 awaiting_outline_confirm：等待用户确认大纲")
+            logger.info("Stage awaiting_outline_confirm: waiting for the user to confirm the outline")
             return self.state.current_stage.value
         self.service.confirm_outline(self.ctx, self.state, confirmed=True)
         return self.state.current_stage.value
 
-    # -- Stage 3：出题 --------------------------------------------------
+    # -- Stage 3: generate exam -----------------------------------------
     @listen(ReviewStage.EXAM.value)
     def stage_exam(self) -> str:
         self.service.generate_exam(
@@ -121,28 +121,28 @@ class ReviewFlow(Flow[ReviewFlowState]):
         )
         return self.state.current_stage.value
 
-    # -- Stage 4：提交答案 ---------------------------------------------
+    # -- Stage 4: submit answers ----------------------------------------
     @listen(ReviewStage.AWAITING_ANSWERS.value)
     def stage_wait_answers(self) -> str:
         if not self.pending_answers:
-            logger.info("阶段 awaiting_answers：等待用户提交答案")
+            logger.info("Stage awaiting_answers: waiting for the user to submit answers")
             return self.state.current_stage.value
         self.service.submit_answers(self.ctx, self.state, self.pending_answers)
         return self.state.current_stage.value
 
-    # -- Stage 5：批改 --------------------------------------------------
+    # -- Stage 5: grading -----------------------------------------------
     @listen(ReviewStage.GRADING.value)
     def stage_grade(self) -> str:
         self.service.grade(self.ctx, self.state)
         return self.state.current_stage.value
 
-    # -- Stage 6：复习建议 ---------------------------------------------
+    # -- Stage 6: study recommendations ---------------------------------
     @listen(ReviewStage.RECOMMENDATION.value)
     def stage_recommend(self) -> str:
         self.service.recommend(self.ctx, self.state)
         return self.state.current_stage.value
 
-    # -- 终态 / 失败 ----------------------------------------------------
+    # -- terminal / failure ---------------------------------------------
     @listen(ReviewStage.COMPLETED.value)
     def stage_done(self) -> str:
         return self.state.current_stage.value
@@ -153,7 +153,7 @@ class ReviewFlow(Flow[ReviewFlowState]):
 
 
 # ----------------------------------------------------------------------
-# 便捷入口
+# Convenience entry points
 # ----------------------------------------------------------------------
 def build_flow(
     ctx: OwnerContext,
@@ -161,7 +161,7 @@ def build_flow(
     *,
     service: ReviewService | None = None,
 ) -> ReviewFlow:
-    """构造一个已绑定依赖与持久化后端的 Flow。"""
+    """Construct a Flow with its dependencies and persistence backend bound."""
     flow = ReviewFlow()
     flow.service = service or ReviewService()
     flow.ctx = ctx
@@ -182,7 +182,7 @@ def run_stage(
     exam_settings: Any | None = None,
     answers: dict[str, str] | None = None,
 ) -> ReviewFlowState:
-    """推进一个阶段（一次 kickoff），返回落库后的最新状态。"""
+    """Advance one stage (one kickoff) and return the latest persisted state."""
     flow = build_flow(ctx, review_id, service=service)
     flow.pending_file_id = file_id
     flow.pending_confirm = confirm_outline
@@ -190,7 +190,7 @@ def run_stage(
     flow.pending_answers = answers
 
     flow.kickoff()
-    # 以数据库为准读回，避免依赖 CrewAI 内部状态
+    # Read back from the database rather than relying on CrewAI's internal state
     return (service or flow.service).load(ctx, review_id)
 
 
@@ -205,7 +205,7 @@ def advance(
     answers: dict[str, str] | None = None,
     max_steps: int = 8,
 ) -> ReviewFlowState:
-    """连续推进，直到进入"等待用户"或"已完成"状态。"""
+    """Keep advancing until reaching a "waiting for user" or "completed" state."""
     svc = service or ReviewService()
     state = run_stage(
         ctx,

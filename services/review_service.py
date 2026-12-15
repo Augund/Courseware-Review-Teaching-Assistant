@@ -1,14 +1,14 @@
-"""复习流程编排服务（与 LLM 无关）。
+"""Review flow orchestration service (LLM-independent).
 
-职责边界：
-  * 负责 Stage 推进、状态持久化、权限校验、资源归属校验。
-  * **不负责**提示词与模型调用——那些在 agents/ 里，通过构造参数注入，
-    因此测试可以塞入假 Agent，零 API 调用、完全确定。
-  * Agent 不直接碰数据库：本服务是唯一的数据访问入口。
+Responsibility boundaries:
+  * Handles stage advancement, state persistence, permission checks, and resource ownership checks.
+  * **Does not** own prompts or model calls — those live in agents/ and are injected via constructor
+    parameters, so tests can inject fake Agents with zero API calls and full determinism.
+  * Agents never touch the database directly: this service is the only data access entry point.
 
-持久化策略（满足"不能只靠内存/session_state"）：
-  * 每次推进都把完整 ReviewFlowState 写入 review_records.flow_state。
-  * 恢复时优先读 flow_state（无损），读不到再用各列拼装（兼容旧记录）。
+Persistence strategy (so progress "cannot rely only on memory / session_state"):
+  * Each advance writes the complete ReviewFlowState into review_records.flow_state.
+  * Recovery prefers flow_state (lossless); if absent, rebuilds from individual columns (legacy records).
 """
 
 from __future__ import annotations
@@ -31,11 +31,11 @@ logger = logging.getLogger(__name__)
 
 
 class StageError(RuntimeError):
-    """当前阶段不允许该操作。"""
+    """The current stage does not allow this operation."""
 
 
 class ReviewService:
-    """复习流程的唯编排入口。"""
+    """The single orchestration entry point for the review flow."""
 
     def __init__(
         self,
@@ -51,7 +51,7 @@ class ReviewService:
         self._storage = storage
 
     # ------------------------------------------------------------------
-    # 惰性构造 Agent（只在实际调用时导入 crewai / 读取密钥）
+    # Lazy Agent construction (import crewai / read keys only when actually called)
     # ------------------------------------------------------------------
     @property
     def outline_teacher(self) -> Any:
@@ -86,7 +86,7 @@ class ReviewService:
         return self._storage
 
     # ==================================================================
-    # Stage 0：创建一次复习
+    # Stage 0: create a review
     # ==================================================================
     def start(
         self,
@@ -95,7 +95,7 @@ class ReviewService:
         *,
         exam_settings: ExamSettings | None = None,
     ) -> ReviewFlowState:
-        """在某个会话下开启一次复习（新建 review 记录）。"""
+        """Start a review under a session (creates a new review record)."""
         session = require_session(session_id, ctx)
         settings = exam_settings or ExamSettings()
 
@@ -116,11 +116,11 @@ class ReviewService:
             current_stage=ReviewStage.IDLE,
         )
         self.save(ctx, state)
-        logger.info("复习已创建：review_id=%s session=%s", record["id"], session["id"])
+        logger.info("Review created: review_id=%s session=%s", record["id"], session["id"])
         return state
 
     # ==================================================================
-    # Stage 1：读取课件
+    # Stage 1: read courseware
     # ==================================================================
     def attach_file(
         self,
@@ -128,21 +128,21 @@ class ReviewService:
         state: ReviewFlowState,
         file_id: str,
     ) -> ReviewFlowState:
-        """把课件挂到本次复习上并抽取文本（优先复用已解析结果）。"""
+        """Attach the courseware to this review and extract its text (reusing an existing parse if possible)."""
         file_row = require_file(file_id, ctx)
 
         text = (file_row.get("extracted_text") or "").strip()
         if text:
-            logger.info("复用已解析文本：file_id=%s 长度=%d", file_id, len(text))
+            logger.info("Reusing already-extracted text: file_id=%s length=%d", file_id, len(text))
         else:
             data = self.storage.download_file(file_row["storage_path"])
             text = extract_text(file_row["original_filename"], data)
             if not text.strip():
                 raise ValidationError(
-                    "课件没有可提取的文本（可能是扫描版 PDF），请换一份文件"
+                    "The courseware has no extractable text (it may be a scanned PDF); please try another file"
                 )
             file_repository.save_extracted_text(ctx.owner_id, file_id, text)
-            logger.info("已抽取文本：file_id=%s 长度=%d", file_id, len(text))
+            logger.info("Text extracted: file_id=%s length=%d", file_id, len(text))
 
         state.file_id = file_id
         state.source_filename = file_row.get("original_filename")
@@ -152,12 +152,12 @@ class ReviewService:
         return self.save(ctx, state)
 
     # ==================================================================
-    # Stage 2：生成大纲
+    # Stage 2: generate outline
     # ==================================================================
     def generate_outline(self, ctx: OwnerContext, state: ReviewFlowState) -> ReviewFlowState:
         self._require_stage(state, ReviewStage.OUTLINE)
         if not state.extracted_text.strip():
-            raise StageError("还没有课件文本，请先 attach_file()")
+            raise StageError("There is no courseware text yet; call attach_file() first")
 
         outline: CourseOutline = self.outline_teacher.generate(
             state.extracted_text,
@@ -176,7 +176,7 @@ class ReviewService:
         *,
         confirmed: bool = True,
     ) -> ReviewFlowState:
-        """等待用户确认大纲。确认后进入出题阶段。"""
+        """Wait for the user to confirm the outline. Once confirmed, move to exam generation."""
         self._require_stage(state, ReviewStage.AWAITING_OUTLINE_CONFIRM)
         state.outline_confirmed = bool(confirmed)
         if confirmed:
@@ -184,7 +184,7 @@ class ReviewService:
         return self.save(ctx, state)
 
     # ==================================================================
-    # Stage 3：出题
+    # Stage 3: generate exam
     # ==================================================================
     def generate_exam(
         self,
@@ -195,14 +195,14 @@ class ReviewService:
     ) -> ReviewFlowState:
         if state.current_stage not in (ReviewStage.EXAM, ReviewStage.AWAITING_OUTLINE_CONFIRM):
             raise StageError(
-                f"当前阶段 {state.current_stage.value} 不能出题，"
-                "需要先确认大纲（confirm_outline）"
+                f"Cannot generate an exam in the current stage {state.current_stage.value}; "
+                "confirm the outline first (confirm_outline)"
             )
         if state.course_outline is None:
-            raise StageError("还没有大纲，无法出题")
-        # 同一份试卷一旦生成就不可变：新测验必须通过 retake() 新建复习记录，
-        # 否则会覆盖旧试卷、旧答案与旧批改结果（数据丢失）。
-        # 从数据库行恢复的 state 若已有试卷，说明该 review 已经出过题。
+            raise StageError("There is no outline yet; cannot generate an exam")
+        # Once generated, an exam is immutable: a new quiz must create a new review record via retake(),
+        # otherwise it would overwrite the old paper, answers, and grading results (data loss).
+        # If a state rebuilt from a database row already has an exam, this review has already generated one.
         previous_exam = False
         if state.review_id:
             try:
@@ -213,12 +213,12 @@ class ReviewService:
                 )
             except PermissionDeniedError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - 读不到就当新记录处理
-                logger.debug("出题前读取已有试卷失败（忽略）：%s", exc)
+            except Exception as exc:  # noqa: BLE001 - treat unreadable as a new record
+                logger.debug("Failed to read existing exam before generation (ignored): %s", exc)
         if state.public_exam is not None or state.exam_questions or previous_exam:
             raise StageError(
-                "本次复习已经有试卷，不能重新生成覆盖；"
-                "如需再练一套，请使用重新出题（会创建新的测验记录，旧记录保留）"
+                "This review already has an exam and cannot be regenerated in place; "
+                "to practice again, use regenerate (it creates a new quiz record and keeps the old one)"
             )
 
         if settings is not None:
@@ -239,7 +239,7 @@ class ReviewService:
         return self.save(ctx, state)
 
     # ==================================================================
-    # Stage 4：提交答案
+    # Stage 4: submit answers
     # ==================================================================
     def submit_answers(
         self,
@@ -249,12 +249,12 @@ class ReviewService:
     ) -> ReviewFlowState:
         self._require_stage(state, ReviewStage.AWAITING_ANSWERS)
         if not state.has_exam:
-            raise StageError("还没有试卷，无法提交答案")
+            raise StageError("There is no exam yet; cannot submit answers")
 
         valid_ids = {q.question_id for q in state.exam_questions}
         unknown = set(answers) - valid_ids
         if unknown:
-            raise ValidationError(f"提交了不存在的题目：{sorted(unknown)}")
+            raise ValidationError(f"Submitted non-existent questions: {sorted(unknown)}")
 
         cleaned = {str(k): str(v).strip() for k, v in answers.items()}
         state.user_answers.update(cleaned)
@@ -263,12 +263,12 @@ class ReviewService:
         return self.save(ctx, state)
 
     # ==================================================================
-    # Stage 5：批改
+    # Stage 5: grading
     # ==================================================================
     def grade(self, ctx: OwnerContext, state: ReviewFlowState) -> ReviewFlowState:
         self._require_stage(state, ReviewStage.GRADING)
         if state.public_exam is None or state.internal_exam_data is None:
-            raise StageError("缺少试卷数据，无法批改")
+            raise StageError("Missing exam data; cannot grade")
 
         report: GradingReport = self.grader.grade(
             state.public_exam,
@@ -276,7 +276,7 @@ class ReviewService:
             state.user_answers,
             outline=state.course_outline,
         )
-        # 再算一遍，确保百分制来自代码而不是模型
+        # Recompute to ensure the 100-point score comes from code, not the model
         report.recompute()
 
         state.grading_results = report
@@ -286,13 +286,13 @@ class ReviewService:
         return self.save(ctx, state)
 
     # ==================================================================
-    # Stage 6：复习建议
+    # Stage 6: study recommendations
     # ==================================================================
     def recommend(self, ctx: OwnerContext, state: ReviewFlowState) -> ReviewFlowState:
         self._require_stage(state, ReviewStage.RECOMMENDATION)
         report = state.grading_results
         if report is None:
-            raise StageError("还没有批改结果，无法生成建议")
+            raise StageError("There are no grading results yet; cannot generate recommendations")
 
         if not state.recommendations:
             state.recommendations = build_recommendations(
@@ -309,10 +309,10 @@ class ReviewService:
         *,
         settings: ExamSettings | None = None,
     ) -> ReviewFlowState:
-        """重新出题：**新建一条复习记录**，旧试卷/答案/成绩原样保留。
+        """Regenerate an exam: **create a new review record**, keeping the old paper/answers/score intact.
 
-        同一份大纲、同一份课件，attempt_no 加一；
-        返回的新 state 指向新的 review_id，成为该会话“最近一次测验”。
+        Same outline, same courseware, attempt_no incremented;
+        the returned state points to the new review_id and becomes the session's "latest quiz".
         """
         return self._start_new_attempt(ctx, state, settings=settings, subset=None)
 
@@ -323,17 +323,17 @@ class ReviewService:
         *,
         settings: ExamSettings | None = None,
     ) -> ReviewFlowState:
-        """只针对薄弱知识点重新出题（错题重练），同样新建复习记录。"""
+        """Regenerate an exam for weak knowledge points only (mistake retake), also creating a new review record."""
         report = state.grading_results
         if report is None or not report.weak_points:
-            raise StageError("没有薄弱知识点，无法进行错题重练")
+            raise StageError("There are no weak knowledge points; cannot practice mistakes")
         if state.course_outline is None:
-            raise StageError("缺少大纲，无法重练")
+            raise StageError("Missing outline; cannot retake")
 
         weak_names = [w.knowledge_point for w in report.weak_points]
         subset = state.course_outline.subset(weak_names)
         if not subset.all_topics():
-            raise StageError("薄弱知识点在大纲里找不到对应内容")
+            raise StageError("The weak knowledge points cannot be found in the outline")
 
         return self._start_new_attempt(ctx, state, settings=settings, subset=subset)
 
@@ -345,20 +345,20 @@ class ReviewService:
         settings: ExamSettings | None,
         subset: CourseOutline | None,
     ) -> ReviewFlowState:
-        """在新 review 记录上出题。
+        """Generate an exam on a new review record.
 
-        旧 state 只读（不调用 save），因此旧 review_records 行不会被写入任何字段。
-        新记录先以 draft 落库，再走 generate_exam 写完整试卷。
+        The old state is read-only (save is not called), so no field of the old review_records row is written.
+        The new record is first persisted as draft, then generate_exam writes the full exam.
         """
         if state.review_id and state.owner_id == ctx.owner_id:
-            # 已持久化的旧复习：确认归属后再复制
+            # Persisted old review: confirm ownership before copying
             require_review(state.review_id, ctx)
         if not state.session_id:
-            raise StageError("缺少会话信息，无法重新出题")
+            raise StageError("Missing session information; cannot regenerate an exam")
 
         base_outline = state.course_outline if subset is None else subset
         if base_outline is None or not base_outline.all_topics():
-            raise StageError("还没有可用的大纲，无法重新出题")
+            raise StageError("There is no usable outline yet; cannot regenerate an exam")
 
         new_settings = settings or state.exam_settings
         next_attempt = max(1, int(state.attempt_no or 1)) + 1
@@ -388,7 +388,7 @@ class ReviewService:
         )
         self.save(ctx, fresh)
         logger.info(
-            "新建测验：session=%s 旧 review=%s → 新 review=%s attempt=%d",
+            "New quiz created: session=%s old review=%s → new review=%s attempt=%d",
             state.session_id,
             state.review_id,
             fresh.review_id,
@@ -397,45 +397,45 @@ class ReviewService:
         return self.generate_exam(ctx, fresh, settings=new_settings)
 
     # ==================================================================
-    # 持久化与恢复
+    # Persistence and recovery
     # ==================================================================
     def save(self, ctx: OwnerContext, state: ReviewFlowState) -> ReviewFlowState:
-        """把状态整体写回 Supabase。"""
+        """Write the whole state back to Supabase."""
         if not state.review_id:
-            raise StageError("state 缺少 review_id，无法保存")
+            raise StageError("state is missing review_id; cannot save")
         if state.owner_id != ctx.owner_id:
-            raise PermissionDeniedError("state.owner_id 与当前设备身份不一致")
+            raise PermissionDeniedError("state.owner_id does not match the current device identity")
 
         payload = state.to_record_payload()
         review_repository.update_review_record(ctx.owner_id, state.review_id, **payload)
         return state
 
     def load(self, ctx: OwnerContext, review_id: str) -> ReviewFlowState:
-        """从数据库恢复状态（优先 flow_state 快照）。"""
+        """Recover state from the database (prefer the flow_state snapshot)."""
         row = require_review(review_id, ctx)
         if row["owner_id"] != ctx.owner_id:
-            raise PermissionDeniedError("复习记录不属于当前 Owner")
+            raise PermissionDeniedError("The review record does not belong to the current Owner")
 
         snapshot = row.get("flow_state") or {}
         if snapshot:
             try:
                 state = ReviewFlowState.model_validate(snapshot)
                 if state.owner_id != ctx.owner_id:
-                    raise PermissionDeniedError("快照归属异常，拒绝加载")
-                # 数据库里的阶段是最新的事实来源
+                    raise PermissionDeniedError("Snapshot ownership mismatch; refusing to load")
+                # The stage in the database is the latest source of truth
                 if row.get("current_stage"):
                     state.current_stage = ReviewStage(row["current_stage"])
                 state.review_id = row["id"]
                 return state
             except PermissionDeniedError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - 快照损坏则回退到列拼装
-                logger.warning("flow_state 快照损坏，改用列重建：%s", exc)
+            except Exception as exc:  # noqa: BLE001 - corrupt snapshot → fall back to column rebuild
+                logger.warning("flow_state snapshot is corrupt; rebuilding from columns: %s", exc)
 
         return self._rebuild_from_row(ctx, row)
 
     def _rebuild_from_row(self, ctx: OwnerContext, row: dict[str, Any]) -> ReviewFlowState:
-        """兼容旧记录：没有 flow_state 时用各列拼装。"""
+        """Legacy record support: rebuild from individual columns when there is no flow_state."""
         outline = None
         if row.get("course_outline"):
             outline = CourseOutline.model_validate(row["course_outline"])
@@ -450,8 +450,8 @@ class ReviewService:
 
         report = None
         if row.get("grading_results"):
-            # 列里留存了剥离后的薄弱点与建议，恢复时一并拼回，
-            # 否则旧记录在成绩页上会看不到薄弱知识点。
+            # Weak points and recommendations are kept in separate columns; reassemble them on restore,
+            # otherwise old records would not show weak knowledge points on the results page.
             report = GradingReport(
                 exam_id=(public_exam.exam_id if public_exam else ""),
                 grades=row["grading_results"],
@@ -478,10 +478,10 @@ class ReviewService:
         return state
 
     def resume(self, ctx: OwnerContext, review_id: str) -> dict[str, Any]:
-        """恢复未完成的复习，返回下一步动作提示。"""
+        """Resume an unfinished review and return a hint for the next action."""
         state = self.load(ctx, review_id)
         action = state.next_action()
-        logger.info("恢复复习：review_id=%s 阶段=%s 下一步=%s", review_id, state.current_stage.value, action)
+        logger.info("Resuming review: review_id=%s stage=%s next_action=%s", review_id, state.current_stage.value, action)
         return {
             "state": state,
             "review_id": review_id,
@@ -494,7 +494,7 @@ class ReviewService:
     def find_latest_for_session(
         self, ctx: OwnerContext, session_id: str
     ) -> ReviewFlowState | None:
-        """取该会话最近一次复习（用于刷新后自动续上）。"""
+        """Get the latest review for this session (used to auto-resume after a refresh)."""
         require_session(session_id, ctx)
         row = review_repository.get_review_record(ctx.owner_id, session_id=session_id)
         if row is None:
@@ -502,10 +502,10 @@ class ReviewService:
         return self.load(ctx, row["id"])
 
     # ------------------------------------------------------------------
-    # 历史测验（只读）：重练会新建记录，旧试卷必须能被重新打开
+    # Quiz history (read-only): retakes create new records, so old papers must be reopenable
     # ------------------------------------------------------------------
     def list_attempts(self, ctx: OwnerContext, session_id: str) -> list[dict[str, Any]]:
-        """列出某会话的历史测验摘要，最新在前。"""
+        """List quiz summaries for a session, newest first."""
         require_session(session_id, ctx)
         rows = review_repository.list_review_records(
             ctx.owner_id, session_id=session_id, limit=50
@@ -513,12 +513,12 @@ class ReviewService:
         return [review_repository.attempt_summary(row) for row in rows if _has_exam(row)]
 
     def summarize(self, ctx: OwnerContext, review_id: str) -> dict[str, Any]:
-        """单条历史测验的摘要（只读，不推进流程）。"""
+        """Summary of a single historical quiz (read-only, does not advance the flow)."""
         row = require_review(review_id, ctx)
         return review_repository.attempt_summary(row)
 
     def load_attempt(self, ctx: OwnerContext, review_id: str) -> ReviewFlowState:
-        """按 id 以只读方式恢复某次历史测验（用于查看原题与批改结果）。"""
+        """Recover a historical quiz read-only by id (to view the original questions and grading results)."""
         return self.load(ctx, review_id)
 
     # ------------------------------------------------------------------
@@ -526,23 +526,23 @@ class ReviewService:
     def _require_stage(state: ReviewFlowState, expected: ReviewStage) -> None:
         if state.current_stage is not expected:
             raise StageError(
-                f"当前阶段是 {state.current_stage.value}，"
-                f"该操作只能在 {expected.value} 阶段执行"
+                f"The current stage is {state.current_stage.value}; "
+                f"this operation is only allowed in the {expected.value} stage"
             )
 
 
 def to_public_exam(state: ReviewFlowState) -> dict[str, Any]:
-    """把试卷的安全部分导出给前端（白名单，绝不带答案）。"""
+    """Export the safe part of the exam to the front end (whitelist, never contains answers)."""
     if state.public_exam is None:
         return {"exam_id": None, "questions": []}
     return state.public_exam.to_public_dict()
 
 
 def public_exam_snapshot(row: dict[str, Any]) -> dict[str, Any]:
-    """从数据库行还原公开试卷快照（只走 ExamPublicData 白名单）。
+    """Reconstruct the public exam snapshot from a database row (through the ExamPublicData whitelist only).
 
-    优先用 public_exam_data 列；旧记录没有该列时退回 exam_questions 列。
-    两者都只含公开字段，因此这里不会把标准答案带出来。
+    Prefers the public_exam_data column; legacy records without it fall back to the exam_questions column.
+    Both contain only public fields, so no standard answer can leak here.
     """
     data = row.get("public_exam_data") or {}
     if data.get("questions"):
@@ -552,7 +552,7 @@ def public_exam_snapshot(row: dict[str, Any]) -> dict[str, Any]:
     if questions:
         exam = ExamPublicData(
             exam_id=(data.get("exam_id") or ""),
-            title=(data.get("title") or "复习测验"),
+            title=(data.get("title") or "Review Quiz"),
             total_marks=float(data.get("total_marks") or 0.0),
             questions=questions,
         )
@@ -563,9 +563,9 @@ def public_exam_snapshot(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def graded_answers(row: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """把库里的逐题批改结果转成 {question_id: 公开字段}。
+    """Convert per-question grading results from the database into {question_id: public fields}.
 
-    只挑 UI 需要的字段，GradingReport 实例本身不出服务端。
+    Picks only the fields the UI needs; the GradingReport instance itself never leaves the server.
     """
     result: dict[str, dict[str, Any]] = {}
     for grade in row.get("grading_results") or []:
@@ -586,9 +586,9 @@ def graded_answers(row: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def to_public_report(state: ReviewFlowState) -> dict[str, Any] | None:
-    """成绩报告的只读视图（公开试卷快照 + 逐题结果 + 薄弱点 + 建议）。
+    """Read-only view of the score report (public exam snapshot + per-question results + weak points + recommendations).
 
-    没有试卷时返回 None。
+    Returns None when there is no exam.
     """
     if state.public_exam is None:
         return None
@@ -629,7 +629,7 @@ def to_public_report(state: ReviewFlowState) -> dict[str, Any] | None:
 
 
 def _has_exam(row: dict[str, Any]) -> bool:
-    """该复习记录是否已经生成过试卷（用于历史列表过滤）。"""
+    """Whether this review record has ever generated an exam (used to filter history lists)."""
     return bool(
         ((row.get("public_exam_data") or {}).get("questions"))
         or (row.get("exam_questions") or [])
@@ -644,4 +644,3 @@ __all__ = [
     "to_public_exam",
     "to_public_report",
 ]
-

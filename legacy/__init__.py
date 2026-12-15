@@ -1,6 +1,6 @@
-"""legacy 包：早期原型的归档副本。
+"""legacy package: archived copy of the early prototype.
 
-`legacy/simple_chat.py` 是第一阶段之前的单文件聊天原型（直接调用 OpenAI、
-无身份体系、无持久化）。它已被第四阶段的主界面取代，这里保留仅作参考，
-**不会被 app.py 导入**，也不参与部署。
+`legacy/simple_chat.py` is the single-file chat prototype from before Phase 1 (calls OpenAI directly,
+no identity system, no persistence). It has been superseded by the Phase 4 main UI; it is kept here for reference only,
+is **not imported by app.py**, and is not part of deployment.
 """

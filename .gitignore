@@ -2,10 +2,9 @@
 .env
 __pycache__/
 
-# 真实密钥文件，禁止提交（示例文件 .example 保留）
+# Real secrets file, never commit (keep the .example template)
 .streamlit/secrets.toml
 
 dist/
 .dshwolf/
 build/
-

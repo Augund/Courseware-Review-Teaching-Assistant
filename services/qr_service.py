@@ -1,11 +1,12 @@
-"""二维码渲染（服务端生成 PNG，不依赖任何第三方短链/外部二维码服务）。
+"""QR code rendering (server-side PNG generation; no third-party short links or external QR services).
 
-为什么要降级：部署环境可能没有安装 `qrcode`（本项目本地环境就装不上）。
-二维码只是“让手机更快拿到链接”的便捷方式，缺少它时应仍然可用：
-  * 有 qrcode → 生成 PNG，手机扫码；
-  * 没有 qrcode → 页面上直接给出**可复制/可点击的链接**，手机手动打开即可。
+Why degrade: the deployment environment may not have `qrcode` installed (the local environment
+for this project could not install it). A QR code is only a convenience to get the link onto the
+phone faster; when it is unavailable, things should still work:
+  * qrcode present → generate a PNG for phone scanning;
+  * qrcode absent → show a **copyable/clickable link** directly on the page for the phone to open manually.
 
-无论哪种方式，链接里都只有一次性票据，不含 Owner Key / Device Token。
+Either way, the link contains only a one-time ticket, never the Owner Key / Device Token.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class QrResult:
-    """二维码生成结果。"""
+    """QR code generation result."""
 
     png_bytes: bytes | None
     url: str
@@ -29,15 +30,15 @@ class QrResult:
 
 
 def generate_qr_png(url: str, *, box_size: int = 8, border: int = 2) -> bytes | None:
-    """生成二维码 PNG；失败返回 None（调用方应降级为文本链接）。"""
+    """Generate a QR code PNG; returns None on failure (callers should fall back to a text link)."""
     target = (url or "").strip()
     if not target:
         return None
     try:
         import qrcode
         from qrcode.constants import ERROR_CORRECT_M
-    except Exception as exc:  # noqa: BLE001 - 没装 qrcode 就降级
-        logger.info("未安装 qrcode，二维码不可用，降级为文本链接：%s", exc)
+    except Exception as exc:  # noqa: BLE001 - qrcode not installed → degrade
+        logger.info("qrcode is not installed; QR unavailable, falling back to a text link: %s", exc)
         return None
 
     try:
@@ -54,27 +55,27 @@ def generate_qr_png(url: str, *, box_size: int = 8, border: int = 2) -> bytes | 
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
         return buffer.getvalue()
-    except Exception as exc:  # noqa: BLE001 - 生成失败同样降级
-        logger.warning("生成二维码失败，降级为文本链接：%s", exc)
+    except Exception as exc:  # noqa: BLE001 - generation failure also degrades
+        logger.warning("Failed to generate QR code; falling back to a text link: %s", exc)
         return None
 
 
 def render_qr(url: str, **kwargs: Any) -> QrResult:
-    """返回二维码结果；`available=False` 时调用方需展示文本链接。"""
+    """Return a QR result; when `available=False` callers should show a text link."""
     target = (url or "").strip()
     if not target:
-        return QrResult(None, url, False, "链接为空")
+        return QrResult(None, url, False, "The link is empty")
     if not target.startswith("http"):
-        return QrResult(None, url, False, "尚未确定可访问的应用地址")
+        return QrResult(None, url, False, "A reachable application address has not been determined yet")
 
     png = generate_qr_png(target, **kwargs)
     if png is None:
-        return QrResult(None, url, False, "当前环境未安装 qrcode，请使用链接打开")
+        return QrResult(None, url, False, "qrcode is not installed in this environment; please open the link instead")
     return QrResult(png, url, True, None)
 
 
 def qr_available() -> bool:
-    """当前环境能否生成二维码图片。"""
+    """Whether the current environment can generate QR code images."""
     try:
         import qrcode  # noqa: F401
 
