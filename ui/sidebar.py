@@ -18,6 +18,9 @@ _CONFIRM_DELETE_KEY = "_confirm_delete_session"
 _CONFIRM_DELETE_FILE_KEY = "_confirm_delete_file"
 _CONFIRM_DELETE_MANAGE_KEY = "_confirm_delete_manage_file"
 _UPLOAD_FLASH_KEY = "_sidebar_upload_flash"
+#: Dedup signature of the sidebar uploader; kept separate from the chat uploader's
+#: `_last_upload_sig` so one picker clearing its state never triggers a re-upload by the other.
+_SIDEBAR_UPLOAD_SIG_KEY = "_sidebar_upload_sig"
 
 
 def render_sidebar(ctx: OwnerContext) -> str:
@@ -177,9 +180,9 @@ def _render_upload_control(ctx: OwnerContext) -> None:
     )
     st.caption("Uploaded files are available in the chat card '📂 Use uploaded courseware'.")
     if uploaded is None:
-        # The picker was cleared (or the page was refreshed): forget the dedup signature so
-        # the same file can be uploaded again.
-        st.session_state.pop("_last_upload_sig", None)
+        # This picker was cleared (or the page was refreshed): forget only the sidebar's own
+        # signature so the same file can be uploaded again. Never touch the chat uploader's key.
+        st.session_state.pop(_SIDEBAR_UPLOAD_SIG_KEY, None)
         return
 
     # Size / quota preflight before touching Storage; file_service repeats the same check.
@@ -189,12 +192,12 @@ def _render_upload_control(ctx: OwnerContext) -> None:
         st.error(f"Failed to read the uploaded file: {exc}")
         return
     signature = f"{uploaded.name}::{len(data)}"
-    if st.session_state.get("_last_upload_sig") == signature:
+    if st.session_state.get(_SIDEBAR_UPLOAD_SIG_KEY) == signature:
         return  # already handled in this session (Streamlit re-sends the file on every rerun)
     preflight = file_service.check_upload_size(len(data))
     if preflight:
         st.error(preflight)
-        st.session_state["_last_upload_sig"] = signature
+        st.session_state[_SIDEBAR_UPLOAD_SIG_KEY] = signature
         return
 
     try:
@@ -208,7 +211,7 @@ def _render_upload_control(ctx: OwnerContext) -> None:
         return
 
     # The file is now available in the "Use uploaded courseware" card; refresh the sidebar.
-    st.session_state["_last_upload_sig"] = signature
+    st.session_state[_SIDEBAR_UPLOAD_SIG_KEY] = signature
     st.session_state[_UPLOAD_FLASH_KEY] = record["original_filename"]
     st.rerun()
 
@@ -359,6 +362,7 @@ def _render_system_status(ctx: OwnerContext) -> None:
 
 def _clear_upload_signature() -> None:
     st.session_state.pop("_last_upload_sig", None)
+    st.session_state.pop(_SIDEBAR_UPLOAD_SIG_KEY, None)
 
 
 __all__ = ["render_sidebar"]
