@@ -297,6 +297,123 @@ def render_question_review(
                     st.caption(f"Score basis: {row['score_basis']}")
 
 
+def courseware_option_label(item: dict[str, Any]) -> str:
+    """Option label for the "use uploaded courseware" picker: name · size · parse state.
+
+    Pure and testable: the picker passes it as `format_func` of the radio.
+    """
+    name = str(item.get("original_filename") or "Untitled file")
+    size = fmt_file_size(item.get("file_size"))
+    parsed = "Parsed ✅" if item.get("has_text") else "Not parsed ⚠️"
+    parts = [name]
+    if size:
+        parts.append(size)
+    parts.append(parsed)
+    return " · ".join(parts)
+
+
+def fmt_file_size(value: Any) -> str:
+    """Human-readable size (B / KB / MB) without importing the storage service into the UI layer."""
+    try:
+        size = int(value or 0)
+    except (TypeError, ValueError):
+        return ""
+    if size <= 0:
+        return ""
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.2f} MB"
+
+
+def render_courseware_picker_card(
+    items: list[dict[str, Any]],
+    *,
+    session_id: str,
+    question_count: int = 5,
+    llm_ready: bool = True,
+) -> dict[str, Any] | None:
+    """Render the "use uploaded courseware" card and return the user's choice.
+
+    Shown in the chat area when the current conversation has no courseware bound yet.
+
+    Returns:
+      {"file_id": <picked file id>, "bind_only": False} — start the review with this file;
+      {"file_id": <picked file id>, "bind_only": True}  — no model configured: bind the file now
+                                                          (the button was clicked while disabled,
+                                                          so the click may be a stale/debounced one);
+      {"open_upload": True}                             — the user asked to open the upload entry;
+      None                                              — no action.
+
+    Interaction constraints:
+      * Single selection: one `review_records.file_id` primary reference per review;
+      * With a model not configured yet (`llm_ready=False`) the primary button is disabled and a
+        setup hint is shown; the binding itself is saved by the caller beforehand, so after the
+        key is configured the same button continues;
+      * With no uploaded courseware at all, the card shows an empty-state hint plus an upload entry.
+    """
+    if not items:
+        with st.container(border=True):
+            st.markdown("#### 📂 Use uploaded courseware")
+            st.info(
+                "No uploaded courseware yet. Please upload a PDF / DOCX / PPTX / TXT / MD file "
+                "in the upload area (`📤 Upload courseware`) below first."
+            )
+            if st.button(
+                "📤 Open upload area",
+                key=f"picker_open_upload_{session_id}",
+                use_container_width=True,
+            ):
+                return {"open_upload": True}
+        return None
+
+    with st.container(border=True):
+        st.markdown("#### 📂 Use uploaded courseware")
+        st.caption(
+            "This conversation has no courseware yet. Pick one of your uploaded files to start the review — "
+            "the outline is generated first, then the quiz."
+        )
+        options = [str(item["id"]) for item in items]
+        labels = {str(item["id"]): courseware_option_label(item) for item in items}
+        picked = st.radio(
+            "Choose an uploaded courseware",
+            options=options,
+            index=0,
+            format_func=lambda fid: labels.get(fid, fid),
+            key=f"picker_radio_{session_id}",
+            label_visibility="collapsed",
+        )
+
+        clicked = st.button(
+            f"▶️ Select courseware and start review ({question_count} questions)",
+            key=f"picker_start_{session_id}",
+            type="primary",
+            use_container_width=True,
+            disabled=not llm_ready,
+        )
+
+        if not llm_ready:
+            st.error(
+                "Starting the review needs a model, but no model is configured yet. "
+                "Please set OPENAI_API_KEY / OPENAI_MODEL (OPENAI_BASE_URL optional) in Streamlit Secrets, "
+                "then click the button again."
+            )
+            st.info(
+                "The chosen courseware is still attached and saved — nothing is lost; "
+                "after the key is configured, click the button again to continue."
+            )
+            # The button is disabled without a model, but Streamlit can report a click on a
+            # button that was enabled in the previous run. Bind the file without starting.
+            if clicked and picked:
+                return {"file_id": str(picked), "bind_only": True}
+            return None
+
+        if clicked and picked:
+            return {"file_id": str(picked), "bind_only": False}
+    return None
+
+
 def render_report_view(
     report: dict[str, Any],
     *,
@@ -394,10 +511,13 @@ __all__ = [
     "STAGE_LABELS",
     "STATUS_LABELS",
     "build_question_review_rows",
+    "courseware_option_label",
     "fmt_dt",
+    "fmt_file_size",
     "format_attempt_label",
     "outline_to_markdown",
     "question_type_label",
+    "render_courseware_picker_card",
     "render_question_review",
     "render_report_view",
     "report_summary_counts",

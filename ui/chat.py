@@ -24,6 +24,7 @@ from ui.components import (
     fmt_dt,
     format_attempt_label,
     outline_to_markdown,
+    render_courseware_picker_card,
     render_question_review,
     report_to_markdown,
     stage_label,
@@ -38,6 +39,9 @@ logger = logging.getLogger(__name__)
 _UPLOAD_SIG_KEY = "_last_upload_sig"
 _ASK_MODE_KEY = "ask_mode"
 _VIEW_ATTEMPT_KEY = "_view_attempt_id"
+_UPLOAD_HINT_KEY = "_upload_hint_session"
+_UPLOAD_OPEN_KEY = "_upload_open_session"
+_STARTING_KEY = "_starting"
 
 _RETAKE_PATTERNS = ("another quiz", "new quiz", "retake", "regenerate")
 _WEAK_PATTERNS = ("mistakes", "weak points", "practice mistakes", "retry wrong")
@@ -58,6 +62,9 @@ def render_chat_page(ctx: OwnerContext) -> None:
         return
 
     _render_header(session)
+    # On a normal run the previous start finished (or failed and already cleared the flag);
+    # a leftover flag is cleared here so it can never block a later start.
+    st.session_state.pop(f"{_STARTING_KEY}_{session_id}", None)
 
     review = _load_review(ctx, session_id)
     messages = _load_messages(ctx, session_id)
@@ -68,9 +75,9 @@ def render_chat_page(ctx: OwnerContext) -> None:
         # render stale state; the action itself triggers a rerun once the flow has advanced.
         return
 
-    # The uploader sits below the stage panel: when a file is picked, the handler saves it
-    # and reruns immediately, so the "pending courseware + Start button" shows up in the
-    # stage panel without any stale controls being rendered in between.
+    # The uploader sits below the stage panel: when a file is picked, the handler saves it,
+    # binds it to this conversation and reruns immediately, so the freshly bound courseware
+    # (and its Start button) shows up in the stage panel without stale controls in between.
     _render_uploader(ctx, session_id)
 
     _render_input(ctx, session_id, review, messages)
@@ -85,7 +92,16 @@ def _render_header(session: dict) -> None:
 
 
 def _render_uploader(ctx: OwnerContext, session_id: str) -> None:
-    with st.expander("📤 Upload courseware (PDF / DOCX / PPTX / TXT / MD)", expanded=False):
+    hint = st.session_state.pop(_UPLOAD_HINT_KEY, None) == session_id
+    expanded = hint or bool(st.session_state.get(_UPLOAD_OPEN_KEY) == session_id)
+    with st.expander("📤 Upload courseware (PDF / DOCX / PPTX / TXT / MD)", expanded=expanded):
+        if hint:
+            st.info("Choose a courseware file here; once it is saved, it is linked to this conversation and ready to start.")
+        keep_open = bool(st.session_state.get(_UPLOAD_OPEN_KEY) == session_id)
+        if keep_open and st.button("Close upload area", key=f"upload_close_{session_id}"):
+            st.session_state.pop(_UPLOAD_OPEN_KEY, None)
+            st.rerun()
+            return
         uploaded = st.file_uploader(
             "Choose a courseware file",
             type=["pdf", "docx", "pptx", "txt", "md"],
@@ -166,9 +182,11 @@ def _render_stage(
     Returns False when this run handled an explicit user action (start / quiz / grade / retake)
     and the caller must not render anything below it; True otherwise.
     """
-    if review is None:
-        _render_no_review_hint()
-        return True
+    if review is None or _needs_courseware(review):
+        # No courseware is bound to this conversation yet: show the "use uploaded courseware"
+        # card instead of a stale "processing" hint. Once bound, the card disappears (and it
+        # stays gone after a refresh, because the binding is persisted on the review record).
+        return _render_courseware_card(ctx, session_id, review)
 
     stage = review.current_stage
     review_id = review.review_id or ""
@@ -285,6 +303,57 @@ def _render_stage(
     else:
         st.info(STAGE_HINTS.get(stage.value, "Upload a courseware file to get started."))
 
+    return True
+
+
+def _needs_courseware(review: ReviewFlowState) -> bool:
+    """Whether the conversation has no courseware bound yet (the picker card's trigger).
+
+    Hard condition: no `file_id` on the review record. Stage is only used as a guard so a
+    mid-flow review whose snapshot lost its `file_id` is never pushed back to the picker:
+    only the initial stages (nothing generated yet) show the card.
+    """
+    if review.file_id:
+        return False
+    return review.course_outline is None and review.public_exam is None
+
+
+def _render_courseware_card(
+    ctx: OwnerContext,
+    session_id: str,
+    review: ReviewFlowState | None,
+) -> bool:
+    """Render the "use uploaded courseware" card and handle the user's pick.
+
+    Returns False when the primary button was clicked (binding + starting is running).
+    """
+    try:
+        items = file_service.list_available_courseware(ctx)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to load the uploaded courseware list: %s", exc)
+        st.error(f"Failed to load the uploaded courseware: {exc}")
+        return True
+
+    count = review.exam_settings.question_count if review is not None else 5
+    ready = _llm_ready()
+    choice = render_courseware_picker_card(
+        items,
+        session_id=session_id,
+        question_count=count,
+        llm_ready=ready,
+    )
+    if not choice:
+        return True
+    if choice.get("open_upload"):
+        # The upload area ("📤 Upload courseware") sits right below the chat; no drag & drop.
+        # The expander is opened on the next run via its `expanded` state and stays open.
+        st.session_state[_UPLOAD_HINT_KEY] = session_id
+        st.session_state[_UPLOAD_OPEN_KEY] = session_id
+        st.rerun()
+        return False
+    if choice.get("file_id"):
+        _do_start_with_files(ctx, session_id, choice["file_id"], bind_only=bool(choice.get("bind_only")))
+        return False
     return True
 
 
@@ -469,26 +538,17 @@ def _render_attempt_picker(
         render_report(previous.grading_results, review_id=chosen)
 
 
-def _render_no_review_hint() -> None:
-    st.markdown(
-        "#### Get started\n"
-        "1. Choose a file in 'Upload courseware' — the file is saved, nothing is generated yet\n"
-        "2. Click '▶️ Start' in this chat to generate the outline and the quiz\n"
-        "3. Submit your answers to see grading and weak knowledge points"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Upload (save only — starting the flow is a separate manual step)
 # ---------------------------------------------------------------------------
 def _pending_draft(ctx: OwnerContext, session_id: str) -> ReviewFlowState | None:
-    """The session's latest review, if it has NOT generated an outline yet.
+    """The session's latest review, if it has NO courseware and NO outline yet (a free draft).
 
-    This is where a freshly uploaded courseware waits for the user to click Start
-    (persisted in Supabase, so a refresh or another device sees it too).
+    Reused so a second upload or the "use uploaded courseware" card never leaves a stray
+    empty review record behind. A review that already bound a courseware is not a draft.
     """
     review = _load_review(ctx, session_id)
-    if review is None or review.course_outline is not None:
+    if review is None or review.course_outline is not None or review.file_id is not None:
         return None
     return review
 
@@ -533,12 +593,15 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
                 ctx,
                 session_id,
                 "assistant",
-                "Courseware saved. Click **▶️ Start** in the chat above to generate the outline and the quiz.",
+                "Courseware saved and linked to this conversation. "
+                "Click **▶️ Start** in the chat above to generate the outline and the quiz.",
                 "system_event",
             )
             status.update(label="Courseware saved — ready to start", state="complete")
 
-        # Rerun so the freshly saved courseware shows up as pending.
+        # A file was just saved and linked to this conversation: the upload area no longer needs
+        # to stay open, and the rerun shows the bound courseware with its Start button.
+        st.session_state.pop(_UPLOAD_OPEN_KEY, None)
         st.rerun()
 
     except Exception as exc:  # noqa: BLE001
@@ -553,6 +616,43 @@ def _handle_upload(ctx: OwnerContext, session_id: str, uploaded) -> None:
 # ---------------------------------------------------------------------------
 # Actions
 # ---------------------------------------------------------------------------
+def _ensure_attached_text(
+    service: ReviewService,
+    ctx: OwnerContext,
+    review: ReviewFlowState,
+) -> ReviewFlowState | None:
+    """Make sure the bound courseware's text is available before generating an outline.
+
+    * With `file_id` but no text (extraction failed last time): retry `attach_file`;
+    * Without `file_id` (a legacy record): look up the session's latest uploaded courseware
+      and bind it (ownership-checked inside `attach_file`).
+    Returns the updated state, or None (with a visible message) when there is nothing to use.
+    """
+    file_id = review.file_id
+    if not file_id:
+        try:
+            rows = file_service.list_available_courseware(ctx, session_id=review.session_id or None)
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Failed to load the uploaded courseware: {exc}")
+            return None
+        file_id = rows[0]["id"] if rows else None
+        if not file_id:
+            st.warning(
+                "No courseware is linked to this conversation yet. Pick your uploaded courseware in the card above."
+            )
+            return None
+    try:
+        with st.status("Extracting courseware…", expanded=False) as status:
+            target = service.attach_file(ctx, review, file_id)
+            status.write(f"Text extracted: {len(target.extracted_text)} characters")
+            status.update(label="Courseware extracted", state="complete")
+        return target
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Courseware text extraction failed")
+        st.error(f"Could not read the courseware text: {exc}")
+        return None
+
+
 def _do_start_flow(ctx: OwnerContext, session_id: str, review: ReviewFlowState) -> None:
     """Run the pending part of the flow: outline (if missing) → confirm → quiz.
 
@@ -569,12 +669,10 @@ def _do_start_flow(ctx: OwnerContext, session_id: str, review: ReviewFlowState) 
                 status.update(label="Quiz generated", state="complete")
         elif stage in (ReviewStage.IDLE, ReviewStage.OUTLINE) and review.course_outline is None:
             target = review
-            if review.file_id and not review.extracted_text.strip():
-                # The courseware was attached but its text extraction failed last time: retry it first.
-                with st.status("Extracting courseware…", expanded=False) as status:
-                    target = service.attach_file(ctx, review, review.file_id)
-                    status.write(f"Text extracted: {len(target.extracted_text)} characters")
-                    status.update(label="Courseware extracted", state="complete")
+            if not target.extracted_text.strip():
+                target = _ensure_attached_text(service, ctx, review)
+                if target is None:
+                    return
             with st.status("Generating outline…", expanded=False) as status:
                 state = service.generate_outline(ctx, target)
                 status.update(label="Outline generated", state="complete")
@@ -601,6 +699,89 @@ def _do_start_flow(ctx: OwnerContext, session_id: str, review: ReviewFlowState) 
             f"Outline generated and quiz created with {len(state.exam_questions)} questions. Please answer them.",
             "quiz",
         )
+    st.rerun()
+
+
+def _do_start_with_files(
+    ctx: OwnerContext,
+    session_id: str,
+    file_id: str,
+    *,
+    bind_only: bool = False,
+) -> None:
+    """Bind the picked uploaded courseware to this session and (unless bind-only) start the review.
+
+    1. `ReviewService.start_with_files` checks ownership of the file, reuses a pending draft
+       review, attaches the file and saves — this always runs first, so the binding is persisted
+       even when the model is not configured yet;
+    2. Then the flow runs: outline → confirm → quiz (default 5 questions).
+    A failure at any step leaves the state at a stage that shows the Start button, and a refresh
+    shows the bound courseware (the picker card does not reappear).
+    """
+    busy_key = f"{_STARTING_KEY}_{session_id}"
+    if st.session_state.get(busy_key):
+        st.warning("Starting the review, please wait…")
+        return
+    st.session_state[busy_key] = True
+    service = ReviewService()
+    state: ReviewFlowState | None = None
+    linked = False
+    try:
+        with st.status("Linking the courseware…", expanded=False) as status:
+            state = service.start_with_files(ctx, session_id, [file_id])
+            status.write(f"Linked: {state.source_filename or state.file_id}")
+            chat_service.try_add_message(
+                ctx,
+                session_id,
+                "user",
+                f"📎 Linked courseware: {state.source_filename or state.file_id}",
+            )
+            status.update(label="Courseware linked", state="complete")
+        linked = True
+
+        # Without a model, stop here: the binding is already saved, and the Start button
+        # (shown once the picker card is gone) continues after the key is configured.
+        if bind_only or not _llm_ready():
+            chat_service.try_add_message(
+                ctx,
+                session_id,
+                "assistant",
+                "Courseware linked. Configure the model key (OPENAI_API_KEY / OPENAI_MODEL), "
+                "then click '▶️ Start' to generate the outline and the quiz.",
+                "system_event",
+            )
+            # The busy flag is kept until the next run clears it (render_chat_page), so a
+            # double click in the meantime cannot start twice.
+            st.rerun()
+        else:
+            # Flow part: outline → confirm → quiz (default 5 questions).
+            with st.status("Generating outline…", expanded=False) as status:
+                state = service.generate_outline(ctx, state)
+                status.update(label="Outline generated", state="complete")
+            state = service.confirm_outline(ctx, state, confirmed=True)
+            with st.status("Generating quiz…", expanded=False) as status:
+                state = service.generate_exam(ctx, state)
+                status.update(label="Quiz generated", state="complete")
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Starting the review with the picked courseware failed")
+        if linked:
+            # The courseware IS bound: the Start button on the next run continues from here.
+            st.error(f"The courseware was linked, but starting failed: {exc}")
+        else:
+            st.error(f"Failed to link the courseware: {exc}")
+        st.session_state.pop(busy_key, None)
+        return
+
+    chat_service.try_add_message(
+        ctx, session_id, "assistant", outline_to_markdown(state.course_outline), "outline"
+    )
+    chat_service.try_add_message(
+        ctx,
+        session_id,
+        "assistant",
+        f"Quiz generated with {len(state.exam_questions)} questions. Please answer them.",
+        "quiz",
+    )
     st.rerun()
 
 

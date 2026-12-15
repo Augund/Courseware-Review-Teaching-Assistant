@@ -171,6 +171,38 @@ def count_courseware(ctx: OwnerContext) -> int:
     return len(file_repository.list_files(ctx.owner_id, limit=200))
 
 
+def list_available_courseware(
+    ctx: OwnerContext,
+    *,
+    session_id: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Courseware the current Owner can attach to a review ("使用已上传课件" picker).
+
+    Ownership is enforced through `ctx.owner_id` (and `require_session` when a session is given),
+    newest first. Only metadata is returned — never the storage path or the extracted text.
+    Without `session_id`, all files of the Owner are listed, so a file uploaded in another
+    session can still be picked for the current conversation.
+    """
+    if session_id:
+        require_session(session_id, ctx)
+    rows = file_repository.list_files(ctx.owner_id, session_id=session_id, limit=limit)
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        result.append(
+            {
+                "id": row["id"],
+                "original_filename": row.get("original_filename") or "Untitled file",
+                "file_type": row.get("file_type") or "",
+                "file_size": row.get("file_size"),
+                "created_at": row.get("created_at"),
+                "has_text": bool((row.get("extracted_text") or "").strip()),
+                "session_id": row.get("session_id"),
+            }
+        )
+    return result
+
+
 def get_courseware(ctx: OwnerContext, file_id: str) -> dict[str, Any]:
     return require_file(file_id, ctx)
 
@@ -245,6 +277,7 @@ __all__ = [
     "delete_courseware",
     "download_courseware",
     "get_courseware",
+    "list_available_courseware",
     "list_courseware",
     "reextract_text",
     "storage_summary",

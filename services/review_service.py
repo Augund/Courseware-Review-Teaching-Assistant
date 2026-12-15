@@ -120,6 +120,89 @@ class ReviewService:
         return state
 
     # ==================================================================
+    # "使用已上传课件": bind picked courseware(s) to this session and get ready to start
+    # ==================================================================
+    def start_with_files(
+        self,
+        ctx: OwnerContext,
+        session_id: str,
+        file_ids: list[str] | tuple[str, ...] | str,
+        *,
+        exam_settings: ExamSettings | None = None,
+    ) -> ReviewFlowState:
+        """Bind the picked uploaded courseware (already stored by the Owner) to a session review.
+
+        Only binds state: no model call happens here, so the binding is saved even when the
+        LLM is not configured yet; the caller can then start the flow later.
+
+        * Every `file_id` is ownership-checked first (all-or-nothing, nothing written on failure);
+        * An existing draft review of this session (outline/quiz not generated yet) is reused,
+          so clicking twice or picking another file before starting never creates duplicate
+          records;
+        * Clicking again with the same pick on a bound draft is a no-op (returns it unchanged);
+        * Only one primary `file_id` fits the review record; the first picked file becomes the
+          primary reference and its text drives the outline, while the texts of the other picked
+          files stay stored in `uploaded_files` (validated here so a wrong pick fails early).
+        """
+        require_session(session_id, ctx)
+        ids = [str(fid).strip() for fid in ([file_ids] if isinstance(file_ids, str) else file_ids) if str(fid).strip()]
+        if not ids:
+            raise ValidationError("Please choose an uploaded courseware file first")
+        # De-duplicate while keeping the user's order
+        ids = list(dict.fromkeys(ids))
+
+        # Ownership check of every file up front (raises PermissionDeniedError / ValidationError)
+        rows = [require_file(fid, ctx) for fid in ids]
+
+        # Re-entrancy: a double click / repeated click with the same pick on a review that already
+        # bound this file and has not generated anything yet is a no-op (no new record, no rewrite).
+        latest = self.find_latest_for_session(ctx, session_id)
+        if (
+            latest is not None
+            and latest.course_outline is None
+            and latest.public_exam is None
+            and latest.file_id == ids[0]
+            and len(ids) == 1
+        ):
+            logger.info(
+                "Courseware already bound to the current draft; skipping: review=%s file=%s",
+                latest.review_id,
+                latest.file_id,
+            )
+            return latest
+
+        if latest is not None and latest.course_outline is None and latest.public_exam is None:
+            # Reuse the pending draft — whether it is empty or already bound to another pick
+            # (the user changed their mind before starting). No duplicate review record.
+            state = latest
+        else:
+            state = self.start(ctx, session_id, exam_settings=exam_settings)
+
+        # All-or-nothing inside the loop: validate every file's text first, then attach.
+        for row in rows:
+            if (row.get("extracted_text") or "").strip():
+                continue
+            data = self.storage.download_file(row["storage_path"])
+            if not extract_text(row.get("original_filename") or "", data).strip():
+                raise ValidationError(
+                    f"The courseware '{row.get('original_filename') or row['id']}' has no extractable text "
+                    "(it may be a scanned PDF); please try another file"
+                )
+
+        # The first picked file becomes the primary reference (state.file_id) and its text is what
+        # state.extracted_text holds; it is attached last so it wins over any other picked file.
+        for row in reversed(rows):
+            state = self.attach_file(ctx, state, row["id"])
+        logger.info(
+            "Courseware bound to review: session=%s review=%s files=%d primary=%s",
+            session_id,
+            state.review_id,
+            len(rows),
+            state.file_id,
+        )
+        return state
+
+    # ==================================================================
     # Stage 1: read courseware
     # ==================================================================
     def attach_file(
@@ -158,6 +241,11 @@ class ReviewService:
         self._require_stage(state, ReviewStage.OUTLINE)
         if not state.extracted_text.strip():
             raise StageError("There is no courseware text yet; call attach_file() first")
+        if state.course_outline is not None and not state.course_outline.is_empty():
+            # Already generated (e.g. a double click on Start): returning the existing outline
+            # instead of calling the model again keeps the step idempotent.
+            logger.info("Outline already exists; skipping regeneration: review=%s", state.review_id)
+            return state
 
         outline: CourseOutline = self.outline_teacher.generate(
             state.extracted_text,
@@ -426,6 +514,19 @@ class ReviewService:
                 if row.get("current_stage"):
                     state.current_stage = ReviewStage(row["current_stage"])
                 state.review_id = row["id"]
+                # The relational file_id column is authoritative for the bound courseware:
+                # a snapshot written before the file was attached would otherwise look "unbound"
+                # after a refresh and show the picker card again.
+                if row.get("file_id") and not state.file_id:
+                    state.file_id = str(row["file_id"])
+                    if not state.extracted_text.strip():
+                        state.extracted_text = row.get("extracted_text") or ""
+                    if not state.source_filename:
+                        try:
+                            file_row = require_file(state.file_id, ctx)
+                            state.source_filename = file_row.get("original_filename")
+                        except Exception as exc:  # noqa: BLE001 - display name only
+                            logger.debug("Could not resolve the bound courseware filename: %s", exc)
                 return state
             except PermissionDeniedError:
                 raise
@@ -475,6 +576,11 @@ class ReviewService:
             recommendations=report.recommendations if report else [],
             current_stage=ReviewStage(row.get("current_stage") or "idle"),
         )
+        if state.file_id and not state.source_filename:
+            try:
+                state.source_filename = require_file(state.file_id, ctx).get("original_filename")
+            except Exception as exc:  # noqa: BLE001 - display name only
+                logger.debug("Could not resolve the bound courseware filename: %s", exc)
         return state
 
     def resume(self, ctx: OwnerContext, review_id: str) -> dict[str, Any]:

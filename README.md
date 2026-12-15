@@ -2,7 +2,9 @@
 
 A personal study assistant deployed on **Streamlit Community Cloud**: upload courseware → click **▶️ Start** in the chat → AI organizes an outline and generates quiz questions (default 5) → you answer → grading and scores → weak points and study recommendations. All data lives in **Supabase** (PostgreSQL + private Storage); phone and desktop use the same URL and the same Owner, sharing chat history, courseware, and quiz results.
 
-> Uploading a file only **saves** it. Nothing is generated automatically: the outline and quiz are created only after you click the **▶️ Start** button in the chat area. If no model key is configured, the page shows a setup prompt and the courseware stays saved; after setting `OPENAI_API_KEY` / `OPENAI_MODEL` in Secrets, click the same button to continue.
+> Uploading a file only **saves** and links it to the current conversation. Nothing is generated automatically: the outline and quiz are created only after you click the **▶️ Start** button in the chat area. If no model key is configured, the page shows a setup prompt and the courseware stays saved; after setting `OPENAI_API_KEY` / `OPENAI_MODEL` in Secrets, click the same button to continue.
+>
+> **Use already uploaded courseware**: when the current conversation has no courseware linked yet (or a review was started without one), the chat area shows a **📂 Use uploaded courseware** card. Pick one of your uploaded files (single choice; name · size · parsed state) and click **▶️ Select courseware and start review** — the chosen file is bound to the conversation and the review (outline → quiz) starts. With no uploaded courseware at all, the card shows an empty-state hint and an **Open upload area** button. The card never appears again once a file is bound (the binding is persisted on the review record). To attach a file to a conversation, that means upload it in the `📤 Upload courseware` area (there is no drag-and-drop).
 
 ---
 
