@@ -58,6 +58,7 @@ def render_sidebar(ctx: OwnerContext) -> str:
                 st.rerun()
             current_id = chosen or current_id
 
+        _render_rename_control(ctx, sessions, current_id)
         _render_delete_control(ctx, sessions, current_id)
 
         st.divider()
@@ -105,6 +106,44 @@ def _session_label(sessions: list[dict], session_id: str) -> str:
         if session["id"] == session_id:
             return f"{truncate(session['title'], 24)} · {fmt_dt(session['updated_at'])}"
     return session_id
+
+
+def _render_rename_control(ctx: OwnerContext, sessions: list[dict], current_id: str) -> None:
+    """Rename the current session (persisted to Supabase via chat_service.rename_session)."""
+    if not sessions or not current_id:
+        return
+    current = next((s for s in sessions if s["id"] == current_id), None)
+    if current is None:
+        return
+
+    with st.expander("✏️ Rename session", expanded=False):
+        new_title = st.text_input(
+            "New session name",
+            value=current.get("title") or "",
+            max_chars=200,
+            key=f"rename_input_{current_id}",
+            label_visibility="collapsed",
+            placeholder="Enter a new session name",
+        )
+        if st.button("Save name", key=f"rename_session_{current_id}", use_container_width=True):
+            title = (new_title or "").strip()
+            if not title:
+                st.warning("The session name cannot be empty.")
+                return
+            if len(title) > 200:
+                st.warning("The session name is too long (max 200 characters).")
+                return
+            if title == (current.get("title") or ""):
+                st.info("The name is unchanged.")
+                return
+            try:
+                chat_service.rename_session(ctx, current_id, title)
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Rename failed: {exc}")
+                return
+            # The chat header re-reads the session on every run, so the new name shows there too.
+            st.success(f"Renamed to '{truncate(title, 30)}'.")
+            st.rerun()
 
 
 def _render_delete_control(ctx: OwnerContext, sessions: list[dict], current_id: str) -> None:
